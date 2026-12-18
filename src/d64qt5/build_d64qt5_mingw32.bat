@@ -24,6 +24,14 @@ if errorlevel 1 (
 python generate_runtime_abi.py
 if errorlevel 1 exit /b 1
 
+rem Stage 722: independent verification of the exact native archive.
+python -u prepare_native_runtime.py --rebuild
+if errorlevel 1 exit /b 1
+
+rem Never use the historical bundled qmake Makefiles.
+for %%F in (Makefile Makefile.Release Makefile.Debug .qmake.stash) do if exist %%F del /f /q %%F
+
+
 rem Stage 118: den geaenderten Bridge-Quelltext sicher neu kompilieren.
 if exist release\d64qt5_bridge.o del /f /q release\d64qt5_bridge.o
 if exist debug\d64qt5_bridge.o del /f /q debug\d64qt5_bridge.o
@@ -35,19 +43,15 @@ qmake d64qt5_bridge.pro CONFIG+=release
 if errorlevel 1 exit /b 1
 
 echo [2/3] Build...
-mingw32-make -j4
+mingw32-make -j4 release
 if errorlevel 1 exit /b 1
 
-echo [3/3] Fertig.
-if exist release\libd64_qt5.dll (
-    echo DLL: %CD%\release\libd64_qt5.dll
-) else if exist release\d64_qt5.dll (
-    copy /y release\d64_qt5.dll release\libd64_qt5.dll >nul
-    echo DLL: %CD%\release\libd64_qt5.dll
-) else if exist libd64_qt5.dll (
-    echo DLL: %CD%\libd64_qt5.dll
-) else (
-    echo Hinweis: Pruefe das von qmake konfigurierte Ausgabeverzeichnis.
+echo [3/3] DLL-Exportpruefung...
+if not exist release\libd64_qt5.dll (
+    echo FEHLER: release\libd64_qt5.dll wurde nicht erzeugt.
+    exit /b 1
 )
-
+python verify_runtime_exports.py release\libd64_qt5.dll
+if errorlevel 1 exit /b 1
+echo DLL: %CD%\release\libd64_qt5.dll
 endlocal

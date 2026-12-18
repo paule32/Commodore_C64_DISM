@@ -34,14 +34,18 @@ def _ensure_worker(gif_path: str | Path) -> bool:
         if _process is not None and _process.poll() is None:
             return True
         _process = None
-        # For frozen EXEs sys.executable isn't a Python interpreter.
-        # Keep the original in-process QMovie as a safe fallback.
-        if getattr(sys, 'frozen', False) or not _worker_script().is_file():
-            return False
+        # A frozen executable dispatches the private worker before IDE imports.
+        frozen = getattr(sys, 'frozen', False)
+        if frozen:
+            command = [sys.executable, '--d64-splash-worker', '--gif', str(path)]
+        else:
+            if not _worker_script().is_file():
+                return False
+            command = [sys.executable, '-u', str(_worker_script()), '--gif', str(path)]
         try:
             flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
             _process = subprocess.Popen(
-                [sys.executable, '-u', str(_worker_script()), '--gif', str(path)],
+                command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=(None if os.environ.get('D64_SPLASH_DEBUG') == '1'
@@ -52,7 +56,10 @@ def _ensure_worker(gif_path: str | Path) -> bool:
             if not _registered:
                 atexit.register(close_splash_bridge)
                 _registered = True
-            return _process.poll() is None
+            if not _wait_until_ready(timeout=10.0 if frozen else 2.0):
+                close_splash_bridge()
+                return False
+            return True
         except (OSError, ValueError):
             _process = None
             return False
@@ -90,15 +97,12 @@ def _wait_until_ready(timeout: float = 2.0) -> bool:
     thread = threading.Thread(target=read_one_line, daemon=True)
     thread.start()
     thread.join(timeout)
-    return bool(result and result[0] == b'READY\n' and proc.poll() is None)
+    return bool(result and result[0].strip() == b'READY' and proc.poll() is None)
 
 
 def start_startup_splash(gif_path: str | Path) -> bool:
     """Show the complete startup screen in a process free to animate."""
     if not _ensure_worker(gif_path):
-        return False
-    if not _wait_until_ready():
-        close_splash_bridge()
         return False
     return _send({'command': 'startup'})
 

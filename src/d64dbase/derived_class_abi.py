@@ -16,7 +16,7 @@ from .object_abi import _NativeSourceEmitter, method_label, vmt_label
 def property_default(prop):
     """Return (type, value) for a statically initialized native field."""
     value = prop.initial_value.strip()
-    if not value:
+    if not value or value.casefold() == 'null':
         return 'pointer', 0
     if value[0] in ('"', "'"):
         try:
@@ -54,6 +54,64 @@ def field_layout(name, classes, word):
                 raise ValueError(f'PROPERTY darf geerbte Felder nicht verdecken: {cls.name}.{prop.name}')
             result.append((prop, cls.name, word * (1 + 2 * len(result)), property_default(prop)[0]))
     return result
+
+
+def native_constructor(classes, name):
+    """Find the nearest source constructor and its declaring class."""
+    seen = set()
+    while name and name.casefold() not in seen:
+        key = name.casefold()
+        seen.add(key)
+        cls = classes.get(key)
+        if cls is None:
+            break
+        method = next((m for m in getattr(cls, 'methods', ())
+                       if m.name.casefold() == '__ini__'), None)
+        if method is not None:
+            return cls.name, method
+        name = getattr(cls, 'parent', '')
+    return 'TObject', None
+
+
+def constructor_arg_kind(classes, name):
+    """Root's single parameter is an owner pointer, not an ANSI string.
+
+    Inherited constructors keep their ABI; a derived constructor explicitly
+    forwarding its parameter to an owner constructor also uses that ABI.
+    Explicitly named AOwner/Owner parameters use the pointer ABI, even when
+    not forwarded. Other one-argument constructors retain the ANSI string ABI.
+    """
+    owner, method = native_constructor(classes, name)
+    if method is None or not method.parameters:
+        return None
+    if owner.casefold() == 'tobject':
+        return 'pointer'
+    # Stage 709: an explicitly named owner argument is an object reference,
+    # even if the constructor forwards Self (or does not forward its argument).
+    # Otherwise TPersistent(AOwner) is misclassified as an ANSI constructor
+    # and TComponent's super().__ini__(Self) is rejected.
+    if len(method.parameters) == 1 and method.parameters[0].casefold() in ('aowner', 'owner'):
+        return 'pointer'
+    parent = getattr(classes[owner.casefold()], 'parent', '')
+    parameter = re.escape(method.parameters[0])
+    if parent and constructor_arg_kind(classes, parent) == 'pointer' and any(
+            re.fullmatch(r'super\s*\(\s*\)\s*\.\s*__ini__\s*\(\s*' + parameter + r'\s*\)', raw.strip(), re.I)
+            for _, raw in method.body):
+        return 'pointer'
+    return 'string'
+
+
+def method_uses_type_tags(method):
+    """Only user methods with a dynamic argument and a type query need a tag.
+
+    The compiler owns the call sites of source constructors and ordinary
+    user methods. Destructors and public TObject VMT methods keep their ABI.
+    """
+    from .object_abi import METHOD_BY_NAME
+    return bool(method.parameters and method.name.casefold() not in
+                {'__del__', *METHOD_BY_NAME} and any(
+        re.search(r'(?i)\b(?:type|vartype|isstring|isnumeric|islogical|isobject|isnull|isarray|isdate|isinstance)\s*\(', raw)
+        for _,raw in method.body))
 
 
 def _literal_data(label, value):
@@ -149,6 +207,187 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
         self.end_label = self.label_prefix + '_source_end'
         self.literal_data = []
         self.concat_needed = False
+        self.locals = {}
+        self.for_headers = {}
+        self.loops = []
+        self._prepare_locals()
+        self.local_tags = {}
+        if any(re.search(r'(?i)\b(?:type|vartype|isstring|isnumeric|islogical|isobject|isnull|isarray|isdate|isinstance)\s*\(',raw) for _,raw in method.body):
+            word = 8 if self.is64 else 4
+            for index, key in enumerate(tuple(self.locals)):
+                tag = f'__stage707_local_type_{index}'
+                while tag in self.locals: tag += '_'
+                self.local_tags[key] = tag
+                self.locals[tag] = ('number', (len(self.locals)+1)*word+(16 if self.is64 else 0))
+        self.tagged_argument = method_uses_type_tags(method)
+
+    def _prepare_locals(self):
+        from .compiler import _parse_for_header, _tokenize_dbase_statement
+        for line, raw in self.method.body:
+            text = raw.strip()
+            if re.match(r'(?i)^local\b', text):
+                m = re.fullmatch(r'(?i)local\s+([A-Za-z_]\w*)(?:\s*=\s*(.+))?', text)
+                if not m: self.error('LOCAL erwartet einen Namen [= Ausdruck].',line)
+                key = m[1].casefold()
+                if key in self.locals or key in self.params or key in self.fields or key == 'self':
+                    self.error('Doppelter LOCAL-Name: '+m[1],line)
+                self.locals[key] = None
+            elif re.match(r'(?i)^for\b', text):
+                tokens = _tokenize_dbase_statement(text, filename=self.filename, base_offset=line-1, source='\n'*(line-1)+text)
+                name, start, limit, step = _parse_for_header(tokens,self.filename)
+                key = name.casefold()
+                if key not in self.fields and key not in self.locals:
+                    self.locals[key] = 'number'
+                elif key in self.locals:
+                    self.locals[key] = 'number'
+                e,t = f'__for_limit_{line}',f'__for_step_{line}'
+                self.locals[e] = self.locals[t] = 'number'
+                self.for_headers[line] = (name,start,limit,step,e,t)
+        for line, raw in self.method.body:
+            m = re.fullmatch(r'(?i)(?:local\s+)?([A-Za-z_]\w*)\s*=\s*(.+)',raw.strip())
+            if m and m[1].casefold() in self.locals and self.locals[m[1].casefold()] is None:
+                self.locals[m[1].casefold()] = self._expr_kind(self._expression(m[2],line)) or 'number'
+        self.locals = {k:(v or 'number', (i+1)*(8 if self.is64 else 4)+(16 if self.is64 else 0)) for i,(k,v) in enumerate(self.locals.items())}
+
+    def _expr_kind(self, expr):
+        from .compiler import DBaseLiteralExpression,DBaseIdentifierExpression,DBaseCallExpression,DBaseBinaryExpression,DBaseUnaryExpression,DBaseCondition
+        if isinstance(expr,DBaseLiteralExpression):
+            return 'string' if expr.value_type in ('string','char','text','date') else 'number'
+        if isinstance(expr,DBaseIdentifierExpression):
+            key=expr.name.casefold()
+            if key in self.locals:
+                v=self.locals[key]; return v[0] if isinstance(v,tuple) else v
+            field=self._field_reference(expr.name,expr.line)
+            if field: return field[3]
+            if key == 'self':
+                return 'pointer'
+            if key in self.params and self.method.name.casefold() == '__ini__':
+                return constructor_arg_kind(self.classes, self.cls.name) or 'string'
+        if isinstance(expr,DBaseCallExpression):
+            from .compiler import _TYPE_QUERIES
+            if expr.name.casefold() in _TYPE_QUERIES:
+                return 'string' if expr.name.casefold() in ('type','vartype') else 'number'
+            if expr.name.casefold()=='len': return 'number' 
+            if expr.name=='$': return 'string'
+        if isinstance(expr,DBaseBinaryExpression):
+            if expr.operator=='+':
+                return 'number' if self._expr_kind(expr.left)==self._expr_kind(expr.right)=='number' else 'string'
+            return 'number'
+        if isinstance(expr,(DBaseCondition,DBaseUnaryExpression)): return 'number'
+        return None
+
+    def _type_tag(self, expr, line):
+        """Emit the tag in EAX. Do not dereference untyped scalar parameters."""
+        from .compiler import (DBaseLiteralExpression, DBaseIdentifierExpression,
+            DBaseCallExpression, DBaseCondition, DBaseUnaryExpression, DBaseBinaryExpression,
+            _is_null_literal, _TYPE_PREDICATES)
+        if isinstance(expr,DBaseLiteralExpression):
+            tag = 6 if _is_null_literal(expr) else {'number':1,'string':2,'char':3,'logical':4,'date':5}.get(expr.value_type,0)
+            self.emit(f'    mov eax, {tag}')
+            return
+        if isinstance(expr,DBaseIdentifierExpression):
+            key=expr.name.casefold()
+            if key in self.local_tags:
+                off=self.locals[self.local_tags[key]][1]
+                self.emit(f'    mov eax, dword ptr [{"rbp" if self.is64 else "ebp"}-{off}]')
+                return
+            if key in self.params and self.tagged_argument:
+                self.emit('    mov eax, dword ptr [rbp+32]' if self.is64 else '    mov eax, dword ptr [ebp+16]')
+                return
+            if key not in self.params and key not in self.locals and key != 'self' and self._field_reference(expr.name,line) is None:
+                self.emit('    xor eax, eax')
+                return
+        kind = self._expr_kind(expr)
+        if kind == 'pointer':
+            self._emit_expr(expr,line)
+            null, done = self.label('type_null'), self.label('type_pointer_done')
+            self.emit(f'    test {self.reg}, {self.reg}',f'    jz {null}',
+                      '    mov eax, 7',f'    jmp {done}',f'{null}:','    mov eax, 6',f'{done}:')
+            return
+        logical = (isinstance(expr,DBaseCondition) or
+            isinstance(expr,DBaseUnaryExpression) and expr.operator=='.not.' or
+            isinstance(expr,DBaseBinaryExpression) and expr.operator in ('.and.','.or.','.xor.') or
+            isinstance(expr,DBaseCallExpression) and expr.name.casefold() in {*_TYPE_PREDICATES,'isinstance'})
+        if kind is None:
+            self.error('Typinformation fuer diesen nativen Ausdruck nicht verfuegbar.',line)
+        self.emit(f'    mov eax, {4 if logical else {"number":1,"string":2,"logical":4,"date":5}.get(kind,0)}')
+
+    def _emit_type_query(self, expr, line):
+        from .compiler import (DBaseIdentifierExpression, _dbase_type_query_name,
+                               _TYPE_LETTERS, _TYPE_PREDICATES)
+        name=expr.name.casefold(); args=expr.arguments
+        if len(args)!=(2 if name=='isinstance' else 1):
+            self.error(name.upper()+': falsche Parameterzahl.',line)
+        arg=args[0]
+        if name=='type':
+            key=_dbase_type_query_name(arg)
+            if key is None: self.error('TYPE erwartet einen konstanten Variablennamen.',line)
+            arg=DBaseIdentifierExpression(arg.line,arg.column,key)
+        self._type_tag(arg,line)
+        if name=='isinstance':
+            target=_dbase_type_query_name(args[1])
+            if not target or target not in self.classes:
+                self.error('ISINSTANCE erwartet einen bekannten konstanten Klassennamen.',line)
+            no, loop, yes, done=(self.label('isinstance_'+x) for x in ('no','loop','yes','done'))
+            self.emit('    cmp eax, 7',f'    jne {no}')
+            # Only typed object values can reach the pointer traversal.
+            # A scalar expression is never interpreted as a VMT pointer.
+            if self._expr_kind(arg)=='pointer' or (isinstance(arg,DBaseIdentifierExpression) and (arg.name.casefold() in self.local_tags or arg.name.casefold() in self.params and self.tagged_argument)):
+                if isinstance(arg,DBaseIdentifierExpression) and arg.name.casefold() in self.params and self.tagged_argument:
+                    super()._load(arg.name,line)  # raw, validated by object tag above
+                else:
+                    self._emit_expr(arg,line)
+            else:
+                self.emit(f'    xor {self.reg}, {self.reg}')
+            self.emit(f'    test {self.reg}, {self.reg}',f'    jz {no}',
+                      f'    mov {self.reg}, {self.ptr} [{self.reg}]',f'{loop}:',
+                      f'    test {self.reg}, {self.reg}',f'    jz {no}',
+                      f'    mov {self.other}, {vmt_label(target)}',f'    cmp {self.reg}, {self.other}',f'    je {yes}',
+                      f'    mov {self.reg}, {self.ptr} [{self.reg}]',f'    jmp {loop}',
+                      f'{yes}:','    mov eax, 1',f'    jmp {done}',f'{no}:','    xor eax, eax',f'{done}:')
+        elif name in _TYPE_PREDICATES:
+            tags=[n for n,l in _TYPE_LETTERS.items() if l==_TYPE_PREDICATES[name]]
+            if len(tags)==2:
+                yes,done=self.label('type_yes'),self.label('type_done')
+                self.emit(f'    cmp eax, {tags[0]}',f'    je {yes}',f'    cmp eax, {tags[1]}',f'    je {yes}',
+                          '    xor eax, eax',f'    jmp {done}',f'{yes}:','    mov eax, 1',f'{done}:')
+            else:
+                self.emit(f'    cmp eax, {tags[0]}','    sete al','    movzx eax, al')
+        else:
+            done=self.label('type_done')
+            labels={letter:self.label('type_'+letter.lower()) for letter in dict.fromkeys([*_TYPE_LETTERS.values(),'U'])}
+            for tag,letter in _TYPE_LETTERS.items():
+                self.emit(f'    cmp eax, {tag}',f'    je {labels[letter]}')
+            self.emit(f'    jmp {labels["U"]}')
+            for letter,label in labels.items():
+                literal=label+'_text'
+                self.literal_data.extend(_literal_data(literal,letter))
+                self.emit(f'{label}:',f'    mov {self.reg}, {literal}',f'    jmp {done}')
+            self.emit(f'{done}:')
+
+    def _owned_expr(self, expr):
+        from .compiler import DBaseCallExpression,DBaseBinaryExpression
+        return (isinstance(expr,DBaseCallExpression) and expr.name=='$' or
+                isinstance(expr,DBaseBinaryExpression) and expr.operator=='+' and self._expr_kind(expr)=='string')
+
+    def _call_string_helper(self,label,args,line):
+        # Retain owned input strings until after the helper returns.
+        for arg in reversed(args):
+            self._emit_expr(arg,line); self._push()
+        count=len(args)
+        if self.is64:
+            pad=8 if self.stack_words%2 else 0
+            self.emit(f'    sub rsp, {32+pad}')
+            for i,r in enumerate(('rcx','rdx','r8')[:count]):
+                self.emit(f'    mov {r}, qword ptr [rsp+{32+pad+8*i}]')
+            self.emit(f'    call {label}',f'    add rsp, {32+pad}')
+        else:
+            self.emit(f'    call {label}')
+        self._push()
+        for i,arg in enumerate(args):
+            if self._owned_expr(arg): self._free_concat_stack_part(i+1)
+        self.emit(f'    pop {self.reg}',f'    add {self.sp}, {count*(8 if self.is64 else 4)}')
+        self.stack_words-=count+1
 
     def _field_reference(self, name, line):
         """Resolve a field against Self or the immediate parent's ancestry."""
@@ -164,6 +403,10 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
         return field
 
     def _load(self, name, line):
+        if name.casefold() in self.locals:
+            _,offset=self.locals[name.casefold()]
+            self.emit(f'    mov {self.reg}, {self.ptr} [{"rbp" if self.is64 else "ebp"}-{offset}]')
+            return
         field = self._field_reference(name, line)
         if field is not None:
             prop, owner, offset, _typ = field
@@ -173,6 +416,18 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
             self.emit(f'    mov {self.reg}, {self.ptr} [{self.reg}+{offset}]')
         else:
             super()._load(name, line)
+            if self.tagged_argument and name.casefold() in self.params and self.method.name.casefold() == '__ini__':
+                expected = constructor_arg_kind(self.classes, self.cls.name)
+                tag = 'dword ptr [rbp+32]' if self.is64 else 'dword ptr [ebp+16]'
+                ok = self.label('typed_ctor_arg_ok')
+                if expected == 'string':
+                    self.concat_needed = True
+                    self.emit(f'    cmp {tag}, 2', f'    je {ok}',
+                              f'    cmp {tag}, 3', f'    je {ok}',
+                              f'    mov {self.reg}, __dbase_cls_empty', f'{ok}:')
+                elif expected == 'pointer':
+                    self.emit(f'    cmp {tag}, 7', f'    je {ok}',
+                              f'    xor {self.reg}, {self.reg}', f'{ok}:')
 
     def _is_numeric_concat_part(self, expr):
         from .compiler import DBaseLiteralExpression, DBaseIdentifierExpression
@@ -205,8 +460,56 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
                       '    call __dbase_cls_api_LocalFree')
 
     def _emit_expr(self, expr, line):
-        from .compiler import DBaseLiteralExpression, DBaseBinaryExpression
-        if isinstance(expr, DBaseLiteralExpression) and expr.value_type in ('string', 'char', 'text'):
+        from .compiler import DBaseLiteralExpression, DBaseBinaryExpression, DBaseCallExpression, DBaseCondition, DBaseUnaryExpression
+        from .compiler import _TYPE_QUERIES
+        if isinstance(expr,DBaseCallExpression) and expr.name.casefold() in _TYPE_QUERIES:
+            self._emit_type_query(expr,line)
+            return
+        if isinstance(expr,DBaseLiteralExpression) and expr.value_type=='logical':
+            self.emit(f'    mov {self.reg}, {int(bool(expr.value))}')
+            return
+        if isinstance(expr,DBaseCallExpression) and expr.name.casefold() in ('len','$'):
+            args=expr.arguments
+            if expr.name.casefold()=='len':
+                if len(args)!=1: self.error('LEN erwartet genau einen String.',line)
+                if self._expr_kind(args[0]) not in ('string',None): self.error('LEN erwartet einen String.',line)
+                label='__dbase_cls_strlen'
+            else:
+                if len(args) not in (2,3): self.error('$ erwartet String, Start [, Anzahl].',line)
+                if self._expr_kind(args[0]) not in ('string',None): self.error('$ erwartet einen String.',line)
+                if any(self._expr_kind(arg) not in ('number',None) for arg in args[1:]):
+                    self.error('$ erwartet numerische Position und Anzahl.',line)
+                if len(args)==2: args=(*args,DBaseLiteralExpression(line,1,'number',2147483647,'2147483647'))
+                label='__dbase_cls_substring'
+            self.concat_needed=True
+            self._call_string_helper(label,args,line)
+            return
+        if isinstance(expr,DBaseCondition) and self._expr_kind(expr.left)==self._expr_kind(expr.right)=='string':
+            self.concat_needed=True
+            self._call_string_helper('__dbase_cls_strcmp',(expr.left,expr.right),line)
+            self.emit('    test eax, eax',f'    set{ {"==":"e","=":"e","!=":"ne","<>":"ne","#":"ne","<":"l",">":"g","<=":"le",">=":"ge"}[expr.operator]} al','    movzx eax, al')
+            return
+        if isinstance(expr,DBaseBinaryExpression) and expr.operator in ('+','-','*','/') and self._expr_kind(expr)=='number':
+            self._emit_background_numeric(expr,line)
+            return
+        if isinstance(expr,DBaseBinaryExpression) and expr.operator in ('.and.','.or.','.xor.'):
+            self._emit_expr(expr.left,line)
+            self.emit(f'    test {self.reg}, {self.reg}','    setne al','    movzx eax, al')
+            if expr.operator in ('.and.', '.or.'):
+                done = self.label('logic_done')
+                self.emit('    test eax, eax', f'    {"jz" if expr.operator==".and." else "jnz"} {done}')
+                self._emit_expr(expr.right,line)
+                self.emit(f'    test {self.reg}, {self.reg}','    setne al','    movzx eax, al', f'{done}:')
+            else:
+                self._push()
+                self._emit_expr(expr.right,line)
+                self.emit(f'    test {self.reg}, {self.reg}','    setne al','    movzx eax, al')
+                self._pop_other()
+                self.emit(f'    xor {self.reg}, {self.other}')
+            return
+        if isinstance(expr,DBaseUnaryExpression) and expr.operator=='.not.':
+            self._emit_expr(expr.operand,line); self.emit(f'    test {self.reg}, {self.reg}','    sete al','    movzx eax, al'); return
+        if isinstance(expr, DBaseLiteralExpression) and expr.value_type in ('string', 'char', 'text', 'date'):
             label = self.label_prefix + f'_string_{len(self.literal_data)}'
             self.literal_data.extend(_literal_data(label, str(expr.value)))
             self.emit(f'    mov {self.reg}, {label}')
@@ -214,7 +517,7 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
         if isinstance(expr, DBaseBinaryExpression) and expr.operator == '+':
             parts = []
             def flatten(node):
-                if isinstance(node, DBaseBinaryExpression) and node.operator == '+':
+                if isinstance(node, DBaseBinaryExpression) and node.operator == '+' and self._expr_kind(node) == 'string':
                     flatten(node.left)
                     flatten(node.right)
                 else:
@@ -227,8 +530,9 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
             prior_owned = False
             for index, part in enumerate(parts):
                 self._emit_expr(part, line)
-                own = self._is_numeric_concat_part(part)
-                if own:
+                numeric = self._is_numeric_concat_part(part) or self._expr_kind(part)=='number'
+                own = numeric or self._owned_expr(part)
+                if numeric:
                     self._emit_uint32_to_text()
                 self._push()  # current part, or accumulated text
                 if index == 0:
@@ -238,8 +542,8 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
                     self.emit('    mov rcx, qword ptr [rsp+8]',
                               '    mov rdx, qword ptr [rsp]',
                               '    mov r8, __dbase_cls_empty',
-                              '    sub rsp, 32', '    call __dbase_cls_concat3',
-                              '    add rsp, 32')
+                              f'    sub rsp, {32 + (8 if self.stack_words % 2 else 0)}', '    call __dbase_cls_concat3',
+                              f'    add rsp, {32 + (8 if self.stack_words % 2 else 0)}')
                 else:
                     self.emit('    mov edx, dword ptr [esp+4]',
                               '    mov ecx, dword ptr [esp]',
@@ -364,10 +668,10 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
 
     def _emit_super_init(self, argument, line):
         parent = str(self.cls.parent or '')
-        declared = self.classes.get(parent.casefold())
-        parent_methods = {item.name.casefold(): item for item in getattr(declared, 'methods', ())}
-        init = parent_methods.get('__ini__')
+        parent, init = native_constructor(self.classes, parent)
+        arg_kind = constructor_arg_kind(self.classes, parent)
         expected = len(init.parameters) if init else 0
+        tagged = bool(init and method_uses_type_tags(init))
         argument = argument.strip()
         if expected == 0 and argument.casefold() == 'self':
             # The explicitly supplied Self is an ABI receiver, not an extra arg.
@@ -375,9 +679,26 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
         if expected == 0 and argument:
             self.error('SUPER().__ini__ erwartet keinen zusaetzlichen Parameter.', line)
         if expected == 1 and not argument:
-            self.error('SUPER().__ini__ erwartet einen Parameter.', line)
+            if arg_kind == 'pointer':
+                argument = 'NULL'  # backward-compatible ownerless construction
+            else:
+                self.error('SUPER().__ini__ erwartet einen Parameter.', line)
         if expected:
-            self._emit_expr(self._expression(argument, line), line)
+            expr = self._expression(argument, line)
+            if not tagged and arg_kind == 'pointer' and not (self._expr_kind(expr) == 'pointer' or self._is_zero_operand(expr)):
+                self.error('SUPER().__ini__ erwartet einen Objektzeiger oder NULL.', line)
+            if not tagged and arg_kind == 'string' and self._expr_kind(expr) == 'pointer':
+                self.error('SUPER().__ini__ erwartet einen String.', line)
+            if tagged:
+                self._type_tag(expr,line)
+                self._push()
+                from .compiler import DBaseIdentifierExpression
+                if isinstance(expr,DBaseIdentifierExpression) and expr.name.casefold() in self.params and self.tagged_argument:
+                    super()._load(expr.name,line)
+                else:
+                    self._emit_expr(expr,line)
+            else:
+                self._emit_expr(expr, line)
             self._push()
         super()._load('Self', line)
         if self.is64:
@@ -385,27 +706,89 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
             if expected:
                 self.emit('    pop rdx')
                 self.stack_words -= 1
+            if tagged:
+                self.emit('    pop r8')
+                self.stack_words -= 1
             self.emit('    sub rsp, 32',
                       f'    call {method_label(parent, "__ini__")}',
                       '    add rsp, 32')
         else:
             self._push()
             self.emit(f'    call {method_label(parent, "__ini__")}',
-                      f'    add esp, {4 * (1 + expected)}')
-            self.stack_words -= 1 + expected
+                      f'    add esp, {4 * (1 + expected + int(tagged))}')
+            self.stack_words -= 1 + expected + int(tagged)
+
+    def _emit_super_del(self, argument, line):
+        """Call the inherited destructor body directly with the same Self.
+
+        Never dispatch through the instance VMT here: it still describes the
+        most-derived class. The runtime Free operation owns finalization and
+        deallocation, after the complete destructor chain has returned.
+        """
+        if argument.strip():
+            self.error('SUPER().__del__ erwartet keine Parameter.', line)
+        ancestor = str(self.cls.parent or '').casefold()
+        visited = {self.cls.name.casefold()}
+        owner = None
+        while ancestor and ancestor in self.classes and ancestor not in visited:
+            visited.add(ancestor)
+            parent = self.classes[ancestor]
+            # Match the destructor slot resolution in emit_classes: a
+            # signature-only or absent destructor inherits the next body.
+            if ancestor == 'tobject' or any(
+                    m.name.casefold() == '__del__' and m.body
+                    and m.kind == 'procedure' and not m.parameters
+                    for m in getattr(parent, 'methods', ())):
+                owner = parent.name
+                break
+            ancestor = str(parent.parent or '').casefold()
+        if owner is None:
+            self.error('SUPER().__del__ benoetigt eine gueltige Basisklasse.', line)
+        super()._load('Self', line)
+        if self.is64:
+            self.emit('    mov rcx, rax', '    sub rsp, 32',
+                      f'    call {method_label(owner, "__del__")}', '    add rsp, 32')
+        else:
+            self._push()
+            self.emit(f'    call {method_label(owner, "__del__")}', '    add esp, 4')
+            self.stack_words -= 1
 
     def _emit_assignment(self, name, expression, line):
+        expression_ast = self._expression(expression,line) if isinstance(expression,str) else expression
+        if name.casefold() in self.locals:
+            typ, offset = self.locals[name.casefold()]
+            actual = self._expr_kind(expression_ast)
+            if actual is not None and actual != typ:
+                self.error('LOCAL-Typwechsel nicht unterstuetzt: '+name,line)
+            if name.casefold() in self.local_tags:
+                self._type_tag(expression_ast,line)
+                tag_offset=self.locals[self.local_tags[name.casefold()]][1]
+                self.emit(f'    mov dword ptr [{"rbp" if self.is64 else "ebp"}-{tag_offset}], eax')
+            self._emit_expr(expression_ast,line)
+            if typ=='string':
+                self.concat_needed=True
+                if not self._owned_expr(expression_ast): self._copy_string_result()
+                self._push()
+                self.emit(f'    mov {self.reg}, {self.ptr} [{"rbp" if self.is64 else "ebp"}-{offset}]')
+                self._free_register()
+                self.emit(f'    pop {self.reg}'); self.stack_words-=1
+            self.emit(f'    mov {self.ptr} [{"rbp" if self.is64 else "ebp"}-{offset}], {self.reg}')
+            return
         field = self.fields.get(name.casefold())
         if field is None:
             self.error('Nur Klassen-PROPERTY kann in einer nativen Methode zugewiesen werden: ' + name, line)
         prop, owner, offset, typ = field
         if owner.casefold() != self.cls.name.casefold() and prop.visibility == 'private':
             self.error(f'PRIVATE PROPERTY {owner}.{prop.name} kann nicht geerbt werden.', line)
-        if typ == 'pointer':
-            self.error(f'PROPERTY {name} hat keinen festen Typ; Initialwert angeben.', line)
-        expression_ast = self._expression(expression, line)
-        from .compiler import DBaseBinaryExpression
-        allocate = isinstance(expression_ast, DBaseBinaryExpression) and expression_ast.operator == '+'
+        if typ == 'pointer' and not (self._expr_kind(expression_ast) == 'pointer' or self._is_zero_operand(expression_ast)):
+            self.error(f'PROPERTY {name} erwartet einen Objektzeiger oder NULL.', line)
+        if typ != 'pointer' and self._expr_kind(expression_ast) == 'pointer':
+            self.error(f'PROPERTY {name} erwartet keinen Objektzeiger; mit NULL initialisieren.', line)
+        allocate = self._owned_expr(expression_ast)
+        if typ=='number' and self._expr_kind(expression_ast)=='string':
+            self.error('Numerisches PROPERTY erwartet eine Zahl: '+name,line)
+        if typ=='string' and self._expr_kind(expression_ast)=='number':
+            self.error('String-PROPERTY erwartet einen String: '+name,line)
         if typ == 'string' and not allocate:
             # Native method arguments and string literals are borrowed. Copy
             # them into an owned allocation before replacing a member slot.
@@ -448,19 +831,143 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
         if typ == 'string':
             self.emit(f'    mov {self.ptr} [{self.other}+{offset + (8 if self.is64 else 4)}], {1 if allocate else 0}')
 
+    def _copy_string_result(self):
+        if self.is64:
+            pad=8 if self.stack_words%2 else 0
+            self.emit('    mov rcx, rax','    mov rdx, __dbase_cls_empty','    mov r8, __dbase_cls_empty',f'    sub rsp, {32+pad}','    call __dbase_cls_concat3',f'    add rsp, {32+pad}')
+        else:
+            self.emit('    push __dbase_cls_empty','    push __dbase_cls_empty','    push eax','    call __dbase_cls_concat3','    add esp, 12')
+
+    def _free_register(self):
+        if self.is64:
+            pad=8 if self.stack_words%2 else 0
+            self.emit('    mov rcx, rax',f'    sub rsp, {32+pad}','    call __dbase_cls_api_LocalFree',f'    add rsp, {32+pad}')
+        else:
+            self.emit('    push eax','    call __dbase_cls_api_LocalFree')
+
+    def _for_test(self,name,e,t,line,end):
+        negative=self.label('for_negative'); body=self.label('for_body')
+        self._load(t,line); self.emit(f'    test {self.reg}, {self.reg}',f'    jz {end}',f'    jl {negative}')
+        self._load(e,line); self._push(); self._load(name,line); self._pop_other()
+        self.emit(f'    cmp {self.reg}, {self.other}',f'    jg {end}',f'    jmp {body}',f'{negative}:')
+        self._load(e,line); self._push(); self._load(name,line); self._pop_other()
+        self.emit(f'    cmp {self.reg}, {self.other}',f'    jl {end}',f'{body}:')
+
+    def _loop_scope(self):
+        return ()
+
+    def _emit_text(self, statement, line):
+        """Write an ANSI string to the IDE debug output (both method backends)."""
+        expression = statement.strip()
+        owned = False
+        if expression:
+            item = self._expression(expression, line)
+            if self._expr_kind(item) in ('number', 'pointer'):
+                self.error('Native CLASS-Ausgabe erwartet einen String.', line)
+            self._emit_expr(item, line)
+            owned = self._owned_expr(item)
+        else:
+            label = self.label_prefix + f'_string_{len(self.literal_data)}'
+            self.literal_data.extend(_literal_data(label, ''))
+            self.emit(f'    mov {self.reg}, {label}')
+        # Preserve the pointer across lstrlenA and the Qt callback. The Win32
+        # lstrlenA import is stdcall; DBaseQtAppendDebug is cdecl.
+        if self.is64:
+            self.emit('    sub rsp, 48', '    mov qword ptr [rsp+40], rax',
+                      '    mov rcx, rax', '    call __dbase_ffi_lstrlenA',
+                      '    mov edx, eax', '    mov rcx, qword ptr [rsp+40]',
+                      '    call DBaseQtAppendDebug')
+            if owned:
+                self.emit('    mov rax, qword ptr [rsp+40]')
+            self.emit('    add rsp, 48')
+        else:
+            self.emit('    push eax', '    push eax', '    call __dbase_ffi_lstrlenA',
+                      '    push eax', '    push dword ptr [esp+4]',
+                      '    call DBaseQtAppendDebug', '    add esp, 8', '    pop eax')
+        if owned:
+            self._free_register()
+
+    def _emit_return_value(self, text, line):
+        from .compiler import DBaseIdentifierExpression, DBaseCallExpression
+        expr = self._expression(text, line)
+        if (isinstance(expr, DBaseCallExpression) and expr.name == "$") or (isinstance(expr, DBaseIdentifierExpression) and
+                expr.name.casefold() in self.locals and self.locals[expr.name.casefold()][0] == 'string'):
+            self.error('Rueckgabe eines lokalen Heap-Strings ueber die native ABI noch nicht unterstuetzt; PROPERTY verwenden.', line)
+        self._emit_expr(expr, line)
+
+    def _initialize_locals(self):
+        for typ,offset in self.locals.values():
+            self.emit(f'    mov {self.ptr} [{"rbp" if self.is64 else "ebp"}-{offset}], 0')
+            if typ=='string': self.concat_needed=True
+
+    def _cleanup_locals(self):
+        if any(t=='string' for t,o in self.locals.values()):
+            self._push()
+            for typ,offset in self.locals.values():
+                if typ=='string':
+                    self.emit(f'    mov {self.reg}, {self.ptr} [{"rbp" if self.is64 else "ebp"}-{offset}]')
+                    self._free_register()
+            self.emit(f'    pop {self.reg}')
+            self.stack_words-=1
+
+    def _compile_loop_control(self, lineno, statement):
+        bits=statement.split(None,1)
+        op=bits[0].casefold()
+        expr_text=bits[1].strip() if len(bits)>1 else ''
+        if op=='local':
+            m=re.fullmatch(r'(?i)local\s+([A-Za-z_]\w*)(?:\s*=\s*(.+))?',statement)
+            if m[2]: self._emit_assignment(m[1],m[2],lineno)
+        elif op=='do' and re.match(r'(?i)^while\b',expr_text):
+            begin,advance,end=(self.label(x) for x in ('loop_test','loop_next','loop_end'))
+            self.emit(f'{begin}:')
+            self._emit_conditional_jump_false(self._expression(re.sub(r'(?i)^while\s+','',expr_text),lineno),lineno,end)
+            self.loops.append((begin,advance,end,None,len(self.condition_stack), self._loop_scope()))
+        elif op=='for':
+            name,start,limit,step,e,t=self.for_headers[lineno]
+            if name.casefold() in self.fields and self.fields[name.casefold()][3] != 'number':
+                self.error('FOR erwartet einen numerischen Zaehler.',lineno)
+            for n,v in ((name,start),(e,limit),(t,step)): self._emit_assignment(n,v,lineno)
+            begin,advance,end=(self.label(x) for x in ('for_test','for_next','for_end'))
+            self.emit(f'{begin}:'); self._for_test(name,e,t,lineno,end)
+            self.loops.append((begin,advance,end,(name,t),len(self.condition_stack), self._loop_scope()))
+        elif op in ('enddo','next','endfor'):
+            if not self.loops: self.error('Schleifenabschluss ohne Schleife.',lineno)
+            begin,advance,end,for_data,depth,scope=self.loops.pop()
+            if scope!=self._loop_scope() or depth!=len(self.condition_stack) or (op=='enddo')!=(for_data is None) or (expr_text and (not for_data or expr_text.casefold()!=for_data[0].casefold())):
+                self.error('Falscher Schleifenabschluss.',lineno)
+            self.emit(f'{advance}:')
+            if for_data:
+                name,t=for_data; self._emit_assignment(name,f'{name} + {t}',lineno)
+            self.emit(f'    jmp {begin}',f'{end}:')
+        elif op in ('loop','exit'):
+            if not self.loops or expr_text: self.error('LOOP/EXIT nur innerhalb einer Schleife.',lineno)
+            if self.loops[-1][5] != self._loop_scope():
+                self.error('LOOP/EXIT ueber TRY-Grenzen wird nicht unterstuetzt.',lineno)
+            self.emit(f'    jmp {self.loops[-1][1 if op=="loop" else 2]}')
+        else:
+            return False
+        return True
+
     def compile(self):
         self.emit(f'{self.label_prefix}:')
         if self.is64:
-            self.emit('    push rbp', '    mov rbp, rsp', '    sub rsp, 32',
+            frame=max(32,((16+8*len(self.locals)+15)//16)*16)
+            self.emit('    push rbp', '    mov rbp, rsp', f'    sub rsp, {frame}',
                       '    mov qword ptr [rbp-8], rcx',
                       '    mov qword ptr [rbp-16], rdx')
         else:
             self.emit('    push ebp', '    mov ebp, esp')
+            if self.locals: self.emit(f'    sub esp, {4*len(self.locals)}')
+        if self.is64 and self.tagged_argument:
+            self.emit('    mov dword ptr [rbp+32], r8d')
+        self._initialize_locals()
         for lineno, raw in self.method.body:
             statement = raw.strip()
             bits = statement.split(None, 1)
             op = bits[0].casefold()
             expr_text = bits[1].strip() if len(bits) > 1 else ''
+            if self._compile_loop_control(lineno, statement):
+                continue
             if op == 'if':
                 if not expr_text:
                     self.error('IF benoetigt eine Bedingung.', lineno)
@@ -482,6 +989,11 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
                     self.error('ENDIF ohne IF in Klassenmethode.', lineno)
                 false_label, end_label, done = self.condition_stack.pop()
                 self.emit(f'{end_label if done else false_label}:')
+            elif statement.startswith('?'):
+                newline = not statement.startswith('??')
+                self._emit_text(statement[1 if newline else 2:].strip(), lineno)
+                if newline:
+                    self._emit_text('"\\r\\n"', lineno)
             elif re.fullmatch(r'(?i)set\s+background\s+to\s+.+', statement):
                 expression_text = re.sub(r'(?i)^set\s+background\s+to\s+', '', statement)
                 self._emit_set_background(expression_text, lineno)
@@ -489,27 +1001,34 @@ class DerivedMethodEmitter(_NativeSourceEmitter):
                 if expr_text:
                     if self.method.kind != 'function' and self.method.name.casefold() != '__ini__':
                         self.error(f'PROCEDURE {self.method.name} darf keinen Wert zurueckgeben.', lineno)
-                    self._emit_expr(self._expression(expr_text, lineno), lineno)
+                    self._emit_return_value(expr_text, lineno)
                 elif self.method.kind == 'function':
                     self.error(f'FUNCTION {self.method.name} muss einen Wert zurueckgeben.', lineno)
                 self.emit(f'    jmp {self.end_label}')
             elif re.fullmatch(r'super\s*\(\s*\)\s*\.\s*__ini__\s*\((.*)\)\s*', statement, re.I):
                 match = re.fullmatch(r'super\s*\(\s*\)\s*\.\s*__ini__\s*\((.*)\)\s*', statement, re.I)
                 self._emit_super_init(match.group(1), lineno)
-            elif re.fullmatch(r'[A-Za-z_]\w*\s*=\s*.+', statement):
+            elif (match := re.fullmatch(r'(?i)super\s*\(\s*\)\s*\.\s*__del__\s*\((.*)\)\s*', statement)):
+                self._emit_super_del(match.group(1), lineno)
+            elif re.fullmatch(r'(?i)(?:self\.|this\.)?[A-Za-z_]\w*\s*=\s*.+', statement):
                 name, rhs = statement.split('=', 1)
-                self._emit_assignment(name.strip(), rhs.strip(), lineno)
+                name = name.strip()
+                if name.casefold().startswith(('self.', 'this.')):
+                    name = name.split('.', 1)[1]
+                self._emit_assignment(name, rhs.strip(), lineno)
             else:
                 expression = self._expression(statement, lineno)
                 from .compiler import DBaseCallExpression
                 if not isinstance(expression, DBaseCallExpression):
                     self.error('Klassenmember: Funktionsaufruf, PROPERTY-Zuweisung oder RETURN erwartet.', lineno)
                 self._call(expression.name, expression.arguments, lineno)
+        if self.loops: self.error('Schleifenabschluss fehlt in Klassenmethode.')
         if self.condition_stack:
             self.error('ENDIF fehlt in Klassenmethode.')
         if self.stack_words:
             self.error('Stackbilanz der Klassenmethode ist nicht ausgeglichen.')
         self.emit(f'{self.end_label}:')
+        self._cleanup_locals()
         self.emit('    mov rsp, rbp' if self.is64 else '    mov esp, ebp',
                   '    pop rbp' if self.is64 else '    pop ebp', '    ret')
         return self.lines, self.literal_data, self.concat_needed
@@ -538,6 +1057,8 @@ def emit_derived_class(cls, *, classes, target, prototypes, filename,
         for member in getattr(definition, 'methods', ())
         for _line, raw in member.body)
     for method in getattr(cls, 'methods', ()):
+        if cls.name.casefold() == 'tobject' and method.name.casefold() not in ('__ini__', '__del__'):
+            continue  # keep the stable standard-method ABI
         if managed_exceptions:
             from .native_method_exceptions import NativeExceptionMethodEmitter
             from .compiler import _dbase_exception_hierarchy
@@ -697,14 +1218,17 @@ def emit_derived_class(cls, *, classes, target, prototypes, filename,
     factory = method_label(cls.name, 'create')
     code += [f'global {factory}', f'{factory}:']
     if ctor is not None and ctor.parameters:
+        tagged = method_uses_type_tags(ctor)
         if is64:
             code += ['    push rbp', '    mov rbp, rsp', '    sub rsp, 64',
                      '    mov qword ptr [rbp-8], rcx',
+                     *(['    mov dword ptr [rbp-24], edx'] if tagged else []),
                      f'    mov rcx, {vmt_label(cls.name)}',
                      '    call __dbase_obj_jit_object_instance_new',
                      '    mov qword ptr [rbp-16], rax',
                      '    test rax, rax', f'    jz {factory}_done',
                      '    mov rcx, rax', '    mov rdx, qword ptr [rbp-8]',
+                     *(['    mov r8d, dword ptr [rbp-24]'] if tagged else []),
                      f'    call {method_label(ctor_owner, "__ini__")}',
                      f'{factory}_done:', '    mov rax, qword ptr [rbp-16]',
                      '    mov rsp, rbp', '    pop rbp', '    ret']
@@ -714,11 +1238,31 @@ def emit_derived_class(cls, *, classes, target, prototypes, filename,
                      '    call __dbase_obj_jit_object_instance_new',
                      '    add esp, 4', '    mov ebx, eax',
                      '    test eax, eax', f'    jz {factory}_done',
+                     *(['    push dword ptr [ebp+12]'] if tagged else []),
                      '    push dword ptr [ebp+8]', '    push ebx',
                      f'    call {method_label(ctor_owner, "__ini__")}',
-                     '    add esp, 8',
+                     f'    add esp, {12 if tagged else 8}',
                      f'{factory}_done:', '    mov eax, ebx',
                      '    pop ebx', '    mov esp, ebp', '    pop ebp', '    ret']
+    elif ctor is not None and (getattr(classes.get('tobject'), 'properties', ()) or
+            constructor_arg_kind(classes, 'TObject') == 'pointer'):
+        # The VMT callback initializes fields only; a zero-arg source ctor
+        # still needs to run exactly once after allocation.
+        if is64:
+            code += ['    push rbp', '    mov rbp, rsp', '    sub rsp, 48',
+                     f'    mov rcx, {vmt_label(cls.name)}',
+                     '    call __dbase_obj_jit_object_instance_new',
+                     '    mov qword ptr [rbp-8], rax', '    test rax, rax',
+                     f'    jz {factory}_done', '    mov rcx, rax',
+                     f'    call {method_label(ctor_owner, "__ini__")}',
+                     f'{factory}_done:', '    mov rax, qword ptr [rbp-8]',
+                     '    mov rsp, rbp', '    pop rbp', '    ret']
+        else:
+            code += ['    push ebx', f'    push {vmt_label(cls.name)}',
+                     '    call __dbase_obj_jit_object_instance_new', '    add esp, 4',
+                     '    mov ebx, eax', '    test eax, eax', f'    jz {factory}_done',
+                     '    push eax', f'    call {method_label(ctor_owner, "__ini__")}',
+                     '    add esp, 4', f'{factory}_done:', '    mov eax, ebx', '    pop ebx', '    ret']
     else:
         if is64:
             code += [f'    mov rcx, {vmt_label(cls.name)}',
@@ -731,7 +1275,7 @@ def emit_derived_class(cls, *, classes, target, prototypes, filename,
 
     # Stage 647: Win32Raise supplies Code BEFORE invoking __ini__. A
     # dedicated factory preserves the ABI of ordinary NEW and DLL callers.
-    if cls.name.casefold() in ('win32exception', 'win32fileexception') and ctor is not None and ctor.parameters:
+    if cls.name.casefold() in ('win32exception', 'win32fileexception') and ctor is not None and ctor.parameters and constructor_arg_kind(classes, cls.name) == 'string':
         code_field = next(((p, offset) for p, owner, offset, typ in slots
                            if p.name.casefold() == 'code' and typ == 'number'), None)
         if code_field is not None:
@@ -749,6 +1293,7 @@ def emit_derived_class(cls, *, classes, target, prototypes, filename,
                          '    mov edx, dword ptr [rbp-16]',
                          f'    mov dword ptr [rax+{off}], edx',
                          '    mov rcx, rax', '    mov rdx, qword ptr [rbp-8]',
+                         *(['    mov r8d, 2'] if method_uses_type_tags(ctor) else []),
                          f'    call {method_label(ctor_owner, "__ini__")}',
                          f'{coded}_done:',
                          '    mov rax, qword ptr [rbp-24]',
@@ -761,9 +1306,10 @@ def emit_derived_class(cls, *, classes, target, prototypes, filename,
                          '    test eax, eax', f'    jz {coded}_done',
                          '    mov edx, dword ptr [ebp+12]',
                          f'    mov dword ptr [ebx+{off}], edx',
+                         *(['    push 2'] if method_uses_type_tags(ctor) else []),
                          '    push dword ptr [ebp+8]', '    push ebx',
                          f'    call {method_label(ctor_owner, "__ini__")}',
-                         '    add esp, 8', f'{coded}_done:',
+                         f'    add esp, {12 if method_uses_type_tags(ctor) else 8}', f'{coded}_done:',
                          '    mov eax, ebx', '    pop ebx',
                          '    mov esp, ebp', '    pop ebp', '    ret']
     return imports, code, data, slots, uses_strings
@@ -822,8 +1368,9 @@ def _uint32_to_text_assembly(is64):
     ]
 
 
-def runtime_string_support(is64):
+def runtime_string_support(is64, native_ops=()):
     imports = [f'import __dbase_cls_api_{name}, "kernel32.dll", "{name}"'
                for name in ('lstrlenA', 'lstrcpyA', 'lstrcatA', 'LocalAlloc', 'LocalFree')]
-    return imports, _concat3_assembly(is64) + _uint32_to_text_assembly(is64), [
+    from .native_string_loops import native_string_helpers
+    return imports, _concat3_assembly(is64) + _uint32_to_text_assembly(is64) + native_string_helpers(is64, native_ops), [
         '__dbase_cls_empty:', '    db 0']

@@ -38,6 +38,8 @@ typedef void (JIT_CDECL *JitObjectErrorHook)(int error_code, const char *message
 // In that case the word at +20 is a pointer to a shared table containing
 // destroy at index 0 and virtual methods at indices 1..8.  All older VMTs
 // without the flag continue to use the original inline virtual method slots.
+// Stage 719: bits 31+30 mark a direct destructor in the last header word;
+// the eight ordinary virtual slots are inherited from the parent VMT.
 // ---------------------------------------------------------------------------
 struct JitVmt {
     JitVmt           * parent;
@@ -68,7 +70,8 @@ enum {
     JIT_VMT_DESTROY_OFFSET      = 20,
     JIT_VMT_METHOD_BASE_OFFSET  = 24,
     JIT_VMT_SHARED_METHOD_FLAG = 0x80000000u,
-    JIT_VMT_INSTANCE_SIZE_MASK = 0x7fffffffu,
+    JIT_VMT_INHERITED_METHOD_FLAG = 0x40000000u,
+    JIT_VMT_INSTANCE_SIZE_MASK = 0x3fffffffu,
     JIT_VMT_BASE_METHOD_COUNT = 8
 };
 
@@ -107,6 +110,12 @@ DLL_API int JIT_CDECL jit_inherits_from_object(void   *instance,      JitVmt *ex
 // ---------------------------------------------------------------------------
 // Runtime capability probe: O3 default TObject method-table sentinel.
 DLL_API uint32_t JIT_CDECL jit_default_tobject_vmt_abi(void);
+// Stage 719: direct destructor + inherited virtual slots.
+#ifdef D64_QT5_EMBEDDED
+uint32_t JIT_CDECL d64_native_vmt_inherit_abi(void);
+#else
+DLL_API uint32_t JIT_CDECL jit_vmt_inherit_abi(void);
+#endif
 
 // ---------------------------------------------------------------------------
 // Virtual method lookup

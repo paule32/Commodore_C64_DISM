@@ -11,6 +11,13 @@
 # ---------------------------------------------------------------------------
 from __future__ import annotations
 
+# Also support PyInstaller builds targeting this script directly.
+if __name__ == '__main__':
+    import sys as _splash_sys
+    if _splash_sys.argv[1:2] == ['--d64-splash-worker']:
+        from examples.__main__ import main as _splash_main
+        raise SystemExit(_splash_main())
+
 global APP_MENU_BAR
 
 import argparse
@@ -36041,6 +36048,10 @@ def _parse_pe32_source_lines(
                 return 2 if operands[0] == "al" else 3
         if mnemonic in {"xor", "and", "or", "test", "add", "sub", "cmp"} and len(operands) == 2:
             dst, src = operands
+            memory = _x86_memory_operand(dst, line)
+            if (mnemonic == "cmp" and memory is not None and memory["size"] == "byte"
+                    and _x86_parse_int(src) is not None):
+                return 1 + _x86_rm_length(dst, line) + 1
             if src in _X86_REGISTERS and _x86_is_rm32(dst, line):
                 return 1 + _x86_rm_length(dst, line)
             if dst in _X86_REGISTERS and _x86_memory_operand(src, line) is not None:
@@ -36567,6 +36578,13 @@ def _assemble_pe32_preprocessed(source, macro_result, progress_callback=None) ->
             if dst_mem is not None:
                 value = _x86_parse_int(operands[1])
                 if value is not None:
+                    if mnemonic == "cmp" and dst_mem["size"] == "byte":
+                        if not -128 <= value <= 255:
+                            raise PE32AssemblerError("CMP BYTE erwartet eine 8-Bit-Konstante.", line_number)
+                        output.append(0x80)
+                        emit_rm_operand(7, operands[0], line_number)
+                        output.append(value & 0xFF)
+                        continue
                     if mnemonic == "test":
                         output.append(0xF7)
                         emit_rm_operand(0, operands[0], line_number)
@@ -36930,6 +36948,11 @@ PE32_DEFAULT_IMPORTS: Dict[str, Tuple[str, str]] = {
     # lokal einen fuehrenden Unterstrich (_jit_*).  _resolve_pe32_default_import
     # entfernt diesen fuer die Tabellenabfrage; der PE-Exportname der DLL
     # bleibt deshalb absichtlich undecoriert (jit_*).
+    # Stage 720: capability probes also resolve from plain external COFF symbols.
+    "jit_vmt_inherit_abi": ("libd64_qt5.dll", "jit_vmt_inherit_abi"),
+    "__dbase_o3_inherited_vmt_abi": ("libd64_qt5.dll", "jit_vmt_inherit_abi"),
+    "jit_default_tobject_vmt_abi": ("libd64_qt5.dll", "jit_default_tobject_vmt_abi"),
+    "__dbase_o3_default_vmt_abi": ("libd64_qt5.dll", "jit_default_tobject_vmt_abi"),
     "jit_object_instance_new"   : ("libd64_qt5.dll", "jit_object_instance_new"),
     "jit_object_instance_free"  : ("libd64_qt5.dll", "jit_object_instance_free"),
     "jit_object_free"           : ("libd64_qt5.dll", "jit_object_free"),
@@ -40439,6 +40462,16 @@ def _encode_pe64_instruction(text: str, line: int, offset: int, *, relocs: Optio
                                force_rex=reg>=4,relocs=relocs,base_offset=offset,
                                rip_tail_bytes=1)
                 out.append(value)
+                return bytes(out)
+        memory = _x64_memory_operand(dst, line)
+        if mnemonic == "cmp" and memory is not None and memory["size"] == "byte":
+            value = _x86_parse_int(src)
+            if value is not None:
+                if not -128 <= value <= 255:
+                    raise PE64AssemblerError("CMP BYTE erwartet eine 8-Bit-Konstante.", line)
+                _x64_append_rm(out,b"\x80",7,dst,line,relocs=relocs,
+                               base_offset=offset,rip_tail_bytes=1)
+                out.append(value & 0xFF)
                 return bytes(out)
         op_rr={"add":0x01,"or":0x09,"and":0x21,"sub":0x29,"xor":0x31,"cmp":0x39,"test":0x85}[mnemonic]
         if sk in _X64_REG_CODE and (dk in _X64_REG_CODE or _x64_memory_operand(dst,line) is not None):
@@ -44009,6 +44042,12 @@ def _pe_import_specs_with_local_ordinals(
         dll, member = _pe_import_spec_parts(raw_spec)
         # Stage 343: Sprach-Runtime nie nach Ordinal binden, auch nicht
         # bei einer globalen Optimierung der PE-Importtabellen.
+        # Stage 720: ABI capability probes must bind by name, never to an
+        # ordinal that may denote another function in an older runtime.
+        if (str(dll).casefold() == "libd64_qt5.dll"
+                and member in ("jit_vmt_inherit_abi", "jit_default_tobject_vmt_abi")):
+            result[str(symbol)] = (dll, member)
+            continue
         if str(dll).casefold() == "retro_speech.dll" and not isinstance(member, int):
             result[str(symbol)] = (dll, member)
             continue
@@ -52341,6 +52380,8 @@ def format_project_ini(
                     "path": _project_storage_path(path, project_path),
                 }, ensure_ascii=False, separators=(",", ":"))
 
+    # Stage 697: Startdatei ausschließlich im Modulzweig persistieren.
+    _dbase_start_written = False
     # Stage ASM 29: dBase-Unterknoten außer Programme separat speichern.
     for _role, _title, _extensions, _entry_key in PROJECT_DBASE_GROUPS:
         if _entry_key == "dbase":
@@ -52355,6 +52396,11 @@ def format_project_ini(
                 "title": str(_entry.get("title", "") or Path(_path_value).name),
                 "path": _project_storage_path(_path_value, project_path),
             }
+            if _role == "modules":
+                _is_start = (not _dbase_start_written and
+                             _parse_project_bool(_entry.get("start", ""), False))
+                _payload["start"] = _is_start
+                _dbase_start_written |= _is_start
             parser[_section][f"Item{_index:04d}"] = json.dumps(
                 _payload, ensure_ascii=False, separators=(",", ":")
             )
@@ -53321,6 +53367,7 @@ def parse_project_ini(text: str, project_path: Path) -> Dict[str, List[Dict[str,
                 })
 
     # Stage ASM 29: dBase-Ressourcen aus den festen Unterknoten laden.
+    _dbase_start_loaded = False
     for _role, _title, _extensions, _entry_key in PROJECT_DBASE_GROUPS:
         if _entry_key == "dbase":
             continue
@@ -53341,10 +53388,16 @@ def parse_project_ini(text: str, project_path: Path) -> Dict[str, List[Dict[str,
             if not _path_value:
                 continue
             _loaded_path = _project_loaded_path(_path_value, Path(project_path))
-            entries[_entry_key].append({
+            _entry = {
                 "title": str(_payload.get("title", "") or Path(_loaded_path).name),
                 "path": _loaded_path,
-            })
+            }
+            if _role == "modules":
+                _is_start = (not _dbase_start_loaded and
+                             _parse_project_bool(_payload.get("start", ""), False))
+                _entry["start"] = "true" if _is_start else "false"
+                _dbase_start_loaded |= _is_start
+            entries[_entry_key].append(_entry)
 
     # Stage 150: zielgebundene RC/RES-Dateien laden.
     for (_language, _target), _entry_key in PROJECT_WINDOWS_RESOURCE_ENTRY_KEYS.items():
@@ -72204,7 +72257,14 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
             self.basic_editor_splitter = QSplitter(Qt.Vertical, self.source_page)
             self.basic_editor_splitter.setObjectName("basic_editor_splitter")
             self.basic_editor_splitter.setChildrenCollapsible(False)
-            self.basic_editor_splitter.addWidget(self.raw_editor_container)
+            # Stage 726: an inner splitter leaves the existing two-child
+            # BASIC keyboard splitter and its saved session geometry intact.
+            self.c64_assembler_splitter = QSplitter(Qt.Vertical, self.basic_editor_splitter)
+            self.c64_assembler_splitter.setObjectName("c64_assembler_editor_splitter")
+            self.c64_assembler_splitter.setChildrenCollapsible(False)
+            self.c64_assembler_splitter.addWidget(self.raw_editor_container)
+            self.c64_assembler_hardware = None
+            self.basic_editor_splitter.addWidget(self.c64_assembler_splitter)
             # Stage ASM 69: Die Bildschirmtastatur darf niemals die Breite
             # des QMainWindow erzwingen. Sie sitzt deshalb in einer eigenen
             # horizontal scrollbaren Host-Flaeche. Ist der Editor schmaler als
@@ -74285,8 +74345,31 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
                 return "ELF64-Programm"
             return "C64-PRG"
 
+        def _update_c64_assembler_hardware(self) -> None:
+            # Only editable C64 assembler source, never BASIC, other targets,
+            # or binary disassembly / WFM's specialized source layout.
+            enabled = (self.is_assembler_document and self.build_target == "c64"
+                       and not self.binary_disassembly_mode
+                       and not self.is_dbase_document
+                       and not self.is_basic_document)
+            panel = self.c64_assembler_hardware
+            if enabled and panel is None:
+                from c64_assembler_hardware import create_hardware_panel
+                panel = create_hardware_panel(
+                    self.raw_editor, C64_CHARACTER_PALETTE,
+                    self.c64_assembler_splitter,
+                )
+                self.c64_assembler_hardware = panel
+                self.c64_assembler_splitter.addWidget(panel)
+                self.c64_assembler_splitter.setStretchFactor(0, 3)
+                self.c64_assembler_splitter.setStretchFactor(1, 2)
+                self.c64_assembler_splitter.setSizes([480, 300])
+            if panel is not None:
+                panel.setVisible(enabled)
+
         def update_syntax_highlighting(self) -> None:
             suffix = self.effective_suffix
+            self._update_c64_assembler_hardware()
             # Stage ASM 53: Dateiendungs-/Sprachwechsel (z. B. Speichern unter
             # *.bas) aktualisiert auch die BASIC-spezifische C64-Pro-Mono-Font.
             self._apply_source_editor_font()
@@ -74547,8 +74630,9 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
                 and self.build_target in {"pe32", "pe64"}
             )
             digest = self.generated_assembly_digest()
+            start_allowed = bool(getattr(self, "_dbase_module_start_allowed", True))
             coff_ready = bool(
-                active and self._dbase_module_coff_path is not None
+                active and start_allowed and self._dbase_module_coff_path is not None
                 and self._dbase_module_coff_digest == digest
                 and self._dbase_module_coff_target == self.build_target
                 and Path(self._dbase_module_coff_path).is_file()
@@ -108081,6 +108165,13 @@ QLabel#instrument_status {{ color: {accent}; font-weight: bold; }}
             self.tree.setMinimumWidth(210)
             self.tree.setMaximumWidth(360)
             self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
+            # Stage 716: Projektnavigation, auch ohne Tastaturfokus.
+            self.tree.setStyleSheet(
+                "QTreeWidget { selection-background-color: #000080; "
+                "selection-color: #ffff00; }"
+                "QTreeWidget::item:selected { background-color: #000080; "
+                "color: #ffff00; }"
+            )
             self.nodes = {}
             # Stage 528: Debug gehört als Hauptknoten in die linke
             # Windows-TreeList (PE32 und PE32+), nicht nur in die Tab-Leiste.
@@ -111482,6 +111573,13 @@ QLabel#instrument_status {{ color: {accent}; font-weight: bold; }}
             self.tree.setMinimumWidth(220)
             self.tree.setMaximumWidth(360)
             self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
+            # Stage 716: Projektnavigation, auch ohne Tastaturfokus.
+            self.tree.setStyleSheet(
+                "QTreeWidget { selection-background-color: #000080; "
+                "selection-color: #ffff00; }"
+                "QTreeWidget::item:selected { background-color: #000080; "
+                "color: #ffff00; }"
+            )
 
             self.environment_item = QTreeWidgetItem(self.tree, ["Umgebung"])
             self.environment_item.setData(0, Qt.UserRole, "environment")
@@ -113996,6 +114094,8 @@ QLabel#instrument_status {{ color: {accent}; font-weight: bold; }}
             self._loader_label.hide()
             try:
                 gif_path = d64_resolve_runtime_resource("data/loader.gif")
+                if not gif_path.is_file():
+                    gif_path = d64_resolve_runtime_resource("data/loader_fallback.gif")
                 if gif_path.is_file():
                     movie = QMovie(str(gif_path), QByteArray(), self)
                     movie.setScaledSize(QSize(28, 28))
@@ -114062,6 +114162,7 @@ QLabel#instrument_status {{ color: {accent}; font-weight: bold; }}
         def showEvent(self, event) -> None:
             super().showEvent(event)
             if self._loader_movie is not None:
+                self._loader_label.setMovie(self._loader_movie)
                 self._loader_movie.start()
             if self.parentWidget() is not None:
                 p = self.parentWidget()
@@ -114072,7 +114173,7 @@ QLabel#instrument_status {{ color: {accent}; font-weight: bold; }}
             # A QMovie on that same thread freezes while loading a dock.  Its
             # small, transparent overlay is instead animated by a separate
             # Qt process, positioned exactly over the existing loader label.
-            # The original QMovie remains as fallback (e.g. frozen EXE).
+            # The original QMovie remains as fallback if the helper fails.
             if self._loader_gif_path is not None:
                 try:
                     from splash_animation_bridge import show_preloader_overlay
@@ -114081,6 +114182,9 @@ QLabel#instrument_status {{ color: {accent}; font-weight: bold; }}
                         self._loader_gif_path, corner.x(), corner.y(),
                         self._loader_label.width(), self._loader_label.height(),
                     )
+                    if self._loader_overlay_active and self._loader_movie is not None:
+                        self._loader_movie.stop()
+                        self._loader_label.clear()
                 except (ImportError, OSError, RuntimeError):
                     self._loader_overlay_active = False
 
@@ -115039,6 +115143,7 @@ border-radius: 7px;}}"""
             # bleibt das Projekt/Informationen-Dock auf maximal 1/4 begrenzt.
             # Die Methode ist vor _create_right_dock() gefahrlos aufrufbar.
             self._enforce_project_information_dock_width()
+            self._schedule_dbase_program_file_information_resize()
 
         def showEvent(self, event) -> None:
             super().showEvent(event)
@@ -115280,6 +115385,7 @@ border-radius: 7px;}}"""
                 for name in ("right_dock", "right_panel_tabs", "project_tab", "project_tree")
             ):
                 return
+            self._dock_project_information_on_left()
             self.right_dock.show()
             self.right_dock.raise_()
             self.right_panel_tabs.setCurrentWidget(self.project_tab)
@@ -132495,6 +132601,9 @@ border-radius: 7px;}}"""
             self.document_tabs.currentChanged.connect(
                 self._current_document_changed
             )
+            self.document_tabs.tabBarClicked.connect(
+                self._dbase_program_file_information_tab_clicked
+            )
             self.document_tabs.tabBar().setContextMenuPolicy(
                 Qt.CustomContextMenu
             )
@@ -132790,6 +132899,19 @@ border-radius: 7px;}}"""
                         assets[f"{mode}_{state}"] = filename.as_posix()
             return assets
 
+        def _project_tree_selection_stylesheet(self) -> str:
+            # Stage 717: only paint selected rows; keep item roles and fonts intact.
+            return """
+QTreeWidget#project_tree {
+    selection-background-color: #000080;
+    selection-color: #ffff00;
+}
+QTreeWidget#project_tree::item:selected {
+    background-color: #000080;
+    color: #ffff00;
+}
+"""
+
         def _project_named_tree_header_stylesheet(self) -> str:
             # Dark/light styles for the project TreeList header (Qt native
             # palette does not reliably repaint on dark-mode toggles).
@@ -133001,6 +133123,10 @@ QToolButton#document_tab_close_button:hover {
     background-color: #b23b3b;
     border-color: #e06a6a;
 }
+QGroupBox#dbase_program_file_info_group,
+QGroupBox#dbase_program_file_info_group::title {
+    color: #ffffff;
+}
 QFrame#status_keyboard_panel,
 QFrame#status_file_panel,
 QFrame#status_cursor_panel {
@@ -133159,6 +133285,7 @@ border: 2px solid #2a69aa;
                 self.project_tree.setStyleSheet(
                     self._project_tree_checkbox_stylesheet()
                     + self._project_named_tree_header_stylesheet()
+                    + self._project_tree_selection_stylesheet()
                 )
                 if hasattr(self, "project_tab"):
                     self.project_tab.setStyleSheet(self._project_named_panel_stylesheet())
@@ -134366,6 +134493,10 @@ border: 2px solid #2a69aa;
             item.setData(0, Qt.UserRole + 303, PROJECT_NODE_DBASE_FILE)
             item.setData(0, Qt.UserRole + 306, "modules")
             item.setData(0, Qt.UserRole + 307, True)  # noch ohne Dateipfad
+            self._init_dbase_module_checkbox(item)
+            pending_font = item.font(0)
+            pending_font.setBold(True)
+            item.setFont(0, pending_font)
             item.setToolTip(0, "Speichern unter ... erforderlich (Strg+S)")
             item.setIcon(0, self.style().standardIcon(QStyle.SP_FileIcon))
             document._dbase_project_tree_item = item
@@ -134764,11 +134895,22 @@ border: 2px solid #2a69aa;
                 return self.load_project_file(path)
 
             existing = self._find_open_document(path)
+            if language_override == "dbase" and (
+                    existing is None or existing.source_language() != "dbase"):
+                # The same .prg may already have a C64 disassembly tab.
+                for index in range(self.document_tabs.count()):
+                    candidate = self.document_tabs.widget(index)
+                    if (isinstance(candidate, DocumentEditor) and candidate.path is not None
+                            and candidate.source_language() == "dbase"
+                            and os.path.normcase(str(candidate.path.resolve())) == os.path.normcase(str(path))):
+                        existing = candidate
+                        break
             if (
                 existing is not None
                 and (not language_override or existing.source_language() == language_override)
             ):
                 self.document_tabs.setCurrentWidget(existing)
+                self._hide_dbase_program_file_information_for_document(existing)
                 self._apply_document_theme(existing)
                 existing.focus_preferred_editor()
                 self._remember_recent_file(path)
@@ -135494,6 +135636,7 @@ border: 2px solid #2a69aa;
         def _current_document_changed(self, _index: int) -> None:
             self._update_document_actions()
             document = self.current_document()
+            self._hide_dbase_program_file_information_for_document(document)
             if hasattr(self, "build_target_actions"):
                 self._build_menu_sync_target()
 
@@ -135900,11 +136043,11 @@ border: 2px solid #2a69aa;
                     suggested_name += ".txt"
                 initial = str(self.current_directory / suggested_name)
 
-            if getattr(document, "_dbase_module_needs_save_as", False):
-                initial = str(self._project_new_file_directory() / document.display_name)
+            # Stage 698: Programme bleiben als PRG im Projektzweig erhalten.
+            if self._dbase_program_item_for_document(document) is not None:
                 filename, _selected = QFileDialog.getSaveFileName(
-                    self, "dBASE Modul – Speichern unter ...", initial,
-                    "dBASE-Modul (*.prg)",
+                    self, "dBASE Programm – Speichern unter ...", initial,
+                    "dBASE-Programm (*.prg)",
                 )
                 if not filename:
                     return None
@@ -135912,7 +136055,25 @@ border: 2px solid #2a69aa;
                 if not target.suffix:
                     target = target.with_suffix(".prg")
                 if target.suffix.casefold() != ".prg":
-                    self.show_error("Ungültiger Dateityp", "dBASE-Module benötigen die Endung .prg")
+                    self.show_error("Ungültiger Dateityp", "dBASE-Programme benötigen .prg.")
+                    return None
+                return target.resolve()
+
+            if (getattr(document, "_dbase_module_needs_save_as", False)
+                    or self._dbase_module_item_for_document(document) is not None):
+                if document.path is None:
+                    initial = str(self._project_new_file_directory() / document.display_name)
+                filename, _selected = QFileDialog.getSaveFileName(
+                    self, "dBASE Modul – Speichern unter ...", initial,
+                    "dBASE-Modul (*.prg *.dbase *.dbp)",
+                )
+                if not filename:
+                    return None
+                target = Path(filename).expanduser()
+                if not target.suffix:
+                    target = target.with_suffix(".prg")
+                if target.suffix.casefold() not in {".prg", ".dbase", ".dbp"}:
+                    self.show_error("Ungültiger Dateityp", "dBASE-Module benötigen .prg, .dbase oder .dbp.")
                     return None
                 return target.resolve()
 
@@ -135977,6 +136138,11 @@ border: 2px solid #2a69aa;
             self, document: DocumentEditor, *, save_as: bool
         ) -> bool:
             previous_path = document.path
+            pending_module = bool(getattr(document, "_dbase_module_needs_save_as", False))
+            module_item = (getattr(document, "_dbase_project_tree_item", None)
+                           if pending_module else self._dbase_module_item_for_document(document))
+            # Vor dem Dialog und vor der Änderung von document.path auflösen.
+            program_item = self._dbase_program_item_for_document(document)
             save_disassembly_source = bool(
                 document.binary_disassembly_mode
                 and document.raw_editor.document().isModified()
@@ -135993,6 +136159,24 @@ border: 2px solid #2a69aa;
                 if target is None:
                     self.statusBar().showMessage("Speichern abgebrochen")
                     return False
+
+            for project_item, label, extensions in (
+                (module_item, "Modul", {".prg", ".dbase", ".dbp"}),
+                (program_item, "Programm", {".prg"}),
+            ):
+                if project_item is None:
+                    continue
+                if target.suffix.casefold() not in extensions:
+                    self.show_error("Ungültiger Dateityp", f"dBASE-{label}: Erlaubt sind {', '.join(sorted(extensions))}.")
+                    return False
+                group = project_item.parent()
+                if group is not None:
+                    for index in range(group.childCount()):
+                        other = group.child(index)
+                        value = str(other.data(0, Qt.UserRole + 302) or "").strip()
+                        if other is not project_item and value and os.path.normcase(str(Path(value).resolve())) == os.path.normcase(str(target.resolve())):
+                            self.show_error("Datei bereits im Projekt", f"{target} ist bereits als {label} eingetragen.")
+                            return False
 
             # Ein neu erzeugtes C64-Blatt darf niemals eine schon vorhandene
             # Datei überschreiben (auch nicht durch Save-Dialog-Bestätigung).
@@ -136039,26 +136223,38 @@ border: 2px solid #2a69aa;
 
             document.path = target.resolve()
             document.custom_display_name = None
-            new_dbase_item = getattr(document, "_dbase_project_tree_item", None)
-            if getattr(document, "_dbase_module_needs_save_as", False) and new_dbase_item is not None:
+            # Beide Projektzweige synchronisieren, falls dieselbe Quelldatei
+            # in beiden eingetragen ist. Niemals die aktuelle Baumselektion
+            # als Ersatz für die tatsächliche Dokumentzugehörigkeit verwenden.
+            updated_dbase_items = []
+            if module_item is not None and (pending_module or previous_path != document.path):
+                updated_dbase_items.append((module_item, "Modul"))
+            if program_item is not None and (save_as or previous_path != document.path):
+                updated_dbase_items.append((program_item, "Programm"))
+            for new_dbase_item, label in updated_dbase_items:
                 old_key = self._project_named_leaf_key(new_dbase_item)
                 new_dbase_item.setText(0, document.path.name)
                 new_dbase_item.setData(0, Qt.UserRole + 302, str(document.path))
                 new_dbase_item.setData(0, Qt.UserRole + 307, False)
+                saved_font = new_dbase_item.font(0)
+                saved_font.setBold(False)
+                new_dbase_item.setFont(0, saved_font)
                 new_dbase_item.setToolTip(0, str(document.path))
                 new_dbase_item.setIcon(0, self.icon_provider.icon(QFileInfo(str(document.path))))
-                document._dbase_module_needs_save_as = False
+                if label == "Modul":
+                    document._dbase_module_needs_save_as = False
                 # Den bereits gewählten Projekt/Programm-Dropdown-Eintrag
-                # vom temporären Schlüssel auf den dauerhaften Pfad übernehmen.
+                # vom bisherigen Schlüssel auf den dauerhaften Pfad übernehmen.
                 new_key = self._project_named_leaf_key(new_dbase_item)
                 selected_assignment = self._named_project_assignments.pop(old_key, "")
                 if selected_assignment:
                     self._named_project_assignments[new_key] = selected_assignment
+                self.log(f"dBASE/DOS-DEBUG: {label} gespeichert unter {document.path}")
+            if updated_dbase_items:
                 self.set_project_modified(True)
                 self._project_named_schedule_refresh()
                 if self.current_project_path is not None:
                     self.save_project()
-                self.log(f"dBASE/DOS-DEBUG: Modul gespeichert unter {document.path}")
             new_c64_item = getattr(document, "_c64_project_tree_item", None)
             if getattr(document, "_is_new_c64_project_file", False) and new_c64_item is not None:
                 new_c64_item.setText(0, document.path.name)
@@ -136104,6 +136300,11 @@ border: 2px solid #2a69aa;
             self._update_document_tab(document)
             self.log(f"Datei gespeichert: {document.path}")
             self.statusBar().showMessage(f"Gespeichert: {document.path}")
+            if program_item is not None:
+                # Stage 710: Ctrl+S without a rename also changes disk metadata.
+                info_timer = getattr(self, "_dbase_program_file_info_timer", None)
+                if info_timer is not None:
+                    info_timer.start()
             self._update_editor_status_panels()
             self._refresh_favorites_menu()
             if document.path.parent == self.current_directory:
@@ -136289,6 +136490,7 @@ border: 2px solid #2a69aa;
             language_name: str,
             *,
             is_unit: bool = False,
+            project_exceptions=None,
         ) -> bool:
             """Beendet nur Compile: ASM speichern, aber noch nicht assemblieren."""
             try:
@@ -136345,6 +136547,16 @@ border: 2px solid #2a69aa;
                     f"Stackzustand={int(_peephole_options['stack_state'])}; "
                     f"{_peephole_result.replacements} Ersetzungen, "
                     f"{_peephole_result.byte_savings} Bytes gespart")
+            if project_exceptions is not None:
+                from dbase_project_exceptions import finalize_project_assembly
+                registry, owner = project_exceptions
+                try:
+                    generated = replace(generated, assembly=finalize_project_assembly(
+                        generated.assembly, registry, owner=owner, level=_o_level))
+                except ValueError as exc:
+                    document.show_assembly_error(str(exc), status_text="Exception-Projektregister")
+                    self.show_error("Exception-Projektregister", str(exc))
+                    return False
             # Stage 470: dBase-/WFM-Imports live in a separate, adjacent .inc.
             # Keep a unique per-program/per-target filename to avoid collisions.
             _asm_import_include = None
@@ -137345,6 +137557,95 @@ border: 2px solid #2a69aa;
             )
             return True
 
+        def _dbase_project_exception_registry(self, document, source):
+            """Read the same saved EXE contributors as the project linker."""
+            from dbase_project_exceptions import build_project_registry
+            from d64dbase.compiler import _read_dbase_include
+            if self._project_named_current_scope() != ("dbase", "program"):
+                return None
+            role = self._dbase_project_document_role(document)
+            if role not in {"modules", "programs"} or document.path is None:
+                return None
+            groups = self.project_dbase_group_nodes
+            current = Path(document.path).resolve()
+            owner = role == "modules"
+            start = self._dbase_module_start_item()
+            if owner:
+                start_path = current
+            else:
+                if start is None:
+                    group = groups.get("modules")
+                    if group is not None and group.childCount() == 1:
+                        start = group.child(0)
+                if start is None:
+                    raise ValueError("Stage 718: Bitte das Startmodul im Projektbaum markieren.")
+                start_text = str(start.data(0, Qt.UserRole + 302) or "").strip()
+                if not start_text:
+                    raise ValueError("Stage 718: Startmodul zuerst speichern.")
+                start_path = Path(start_text).resolve()
+            paths = [start_path]
+            group = groups.get("programs")
+            if group is not None:
+                for i in range(group.childCount()):
+                    leaf = group.child(i)
+                    text = str(leaf.data(0, Qt.UserRole + 302) or "").strip()
+                    if text and self._project_named_effective_assignment(leaf) == "dbase|program":
+                        paths.append(Path(text).resolve())
+            if current not in paths:
+                return None  # not a contributor to this executable
+            sources = [(p, source if p == current else _read_dbase_include(
+                p, filename=str(p), line=1)) for p in dict.fromkeys(paths)]
+            registry = build_project_registry(sources, target=document.build_target,
+                include_paths=self._project_windows_asm_include_paths(document.build_target, "dbase"))
+            return registry, owner
+
+        def _dbase_project_unit_plan(self, document, source):
+            """Use exactly the same assigned files as the final image linker."""
+            from dbase_project_units import build_project_units
+            from d64dbase.compiler import _read_dbase_include
+            language, kind = self._project_named_current_scope()
+            if language != "dbase" or kind not in {"program", "library"}:
+                return None
+            role = self._dbase_project_document_role(document)
+            if role not in {"modules", "programs"} or document.path is None:
+                return None
+            current = Path(document.path).resolve()
+            groups = self.project_dbase_group_nodes
+            if role == "modules":
+                start_path = current
+            else:
+                start = self._dbase_module_start_item()
+                if start is None:
+                    group = groups.get("modules")
+                    if group is not None and group.childCount() == 1:
+                        start = group.child(0)
+                if start is None:
+                    raise ValueError("Stage 725: Bitte das Startmodul markieren.")
+                text = str(start.data(0, Qt.UserRole + 302) or "").strip()
+                if not text:
+                    raise ValueError("Stage 725: Startmodul zuerst speichern.")
+                start_path = Path(text).resolve()
+            paths = [start_path]
+            group = groups.get("programs")
+            if group is not None:
+                for i in range(group.childCount()):
+                    leaf = group.child(i)
+                    text = str(leaf.data(0, Qt.UserRole + 302) or "").strip()
+                    if text and self._project_named_effective_assignment(leaf) == f"dbase|{kind}":
+                        paths.append(Path(text).resolve())
+            if current not in paths:
+                return None
+            sources = [(p, source if p == current else _read_dbase_include(
+                p, filename=str(p), line=1)) for p in paths]
+            return build_project_units(sources, target=document.build_target,
+                include_paths=self._project_windows_asm_include_paths(document.build_target, "dbase"),
+                library=kind == "library", level=self.project_windows_dbase_size_level.get(
+                    document.build_target, "O0"), config=(
+                    self._project_windows_workstation_mode_for_target(document.build_target),
+                    self._project_windows_debug_theme_for_target(document.build_target,
+                        workstation=self._project_windows_workstation_mode_for_target(document.build_target)),
+                    tuple(sorted(self.project_windows_dbase_peephole.get(document.build_target, {}).items()))))
+
         def _compile_dbase_document(self, document: DocumentEditor) -> bool:
             """dBase -> IA-32/AMD64-Assembler mit eigener Qt5-GUI-Runtime."""
             if document.build_target not in {"pe32", "pe64", "linux32", "linux64"}:
@@ -137358,6 +137659,7 @@ border: 2px solid #2a69aa;
                 "GUI"
             )
             source = document.raw_editor.toPlainText()
+            project_exceptions = None
             try:
                 from d64dbase import DBaseCompilerError, compile_dbase_to_assembly
                 from d64dbase.linux_frontend import LinuxDBaseError, compile_linux_prg
@@ -137381,26 +137683,36 @@ border: 2px solid #2a69aa;
                              or self._project_named_matches_path(
                                  document.path, target=str(document.build_target)))
                     )
-                    generated = compile_dbase_to_assembly(
-                    source,
-                    peephole_options=self.project_windows_dbase_peephole.get(
-                        document.build_target, {}) if self.project_windows_dbase_size_level.get(
-                            document.build_target, "O0") in {"O1", "O2", "O3"} else {},
-                    filename=str(document.path),
-                    target=document.build_target,
-                    source_kind="library" if _dbase_library else "program",
-                    windows_application_mode=document.windows_application_mode,
-                    workstation_mode=self._project_windows_workstation_mode_for_target(
-                        document.build_target
-                    ),
-                    include_paths=self._project_windows_asm_include_paths(document.build_target, "dbase"),
-                    debug_theme=self._project_windows_debug_theme_for_target(
-                        document.build_target,
-                        workstation=self._project_windows_workstation_mode_for_target(
-                            document.build_target
-                        ),
-                    ),
-                )
+                    from contextlib import nullcontext
+                    from dbase_project_exceptions import project_exception_scope
+                    from dbase_project_units import project_unit_scope
+                    unit_plan = self._dbase_project_unit_plan(document, source)
+                    if not _dbase_library:
+                        project_exceptions = self._dbase_project_exception_registry(document, source)
+                    context = (project_exception_scope(project_exceptions[0], owner=project_exceptions[1])
+                               if project_exceptions is not None else nullcontext())
+                    with context, (project_unit_scope(unit_plan, document.path)
+                                   if unit_plan is not None else nullcontext()):
+                        generated = compile_dbase_to_assembly(
+                            source,
+                            peephole_options=self.project_windows_dbase_peephole.get(
+                                document.build_target, {}) if self.project_windows_dbase_size_level.get(
+                                    document.build_target, "O0") in {"O1", "O2", "O3"} else {},
+                            filename=str(document.path),
+                            target=document.build_target,
+                            source_kind="library" if _dbase_library else "program",
+                            windows_application_mode=document.windows_application_mode,
+                            workstation_mode=self._project_windows_workstation_mode_for_target(
+                                document.build_target
+                            ),
+                            include_paths=self._project_windows_asm_include_paths(document.build_target, "dbase"),
+                            debug_theme=self._project_windows_debug_theme_for_target(
+                                document.build_target,
+                                workstation=self._project_windows_workstation_mode_for_target(
+                                    document.build_target
+                                ),
+                            ),
+                        )
                     if self._is_selected_dbase_program_document(document):
                         from dbase_module_coff import (
                             strip_program_entry_assembly, strip_dbase_library_entry_assembly,
@@ -137410,8 +137722,11 @@ border: 2px solid #2a69aa;
                             if generated.source_kind == "library"
                             else strip_program_entry_assembly(generated.assembly)
                         )
+                        if project_exceptions is not None:
+                            from dbase_project_exceptions import drop_member_cleanup
+                            assembly_object = drop_member_cleanup(assembly_object)
                         generated = replace(generated, assembly=assembly_object)
-            except (ImportError, DBaseCompilerError, AssemblerError, LinuxDBaseError, ValueError) as exc:
+            except (ImportError, DBaseCompilerError, AssemblerError, LinuxDBaseError, ValueError, OSError) as exc:
                 message = str(exc)
                 self.log("dBase Compilerfehler: " + message)
                 error_line = getattr(exc, "line", 0) or 0
@@ -137420,7 +137735,8 @@ border: 2px solid #2a69aa;
                 self.statusBar().showMessage("dBase-Kompilierung fehlgeschlagen")
                 return False
             return self._finish_compile_stage(
-                document, generated, assembly_path, "dBase"
+                document, generated, assembly_path, "dBase",
+                project_exceptions=project_exceptions,
             )
 
         def _compile_logo_document(self, document: DocumentEditor) -> bool:
@@ -137639,6 +137955,7 @@ border: 2px solid #2a69aa;
             if isinstance(document, DocumentEditor):
                 document._dbase_module_selected = self._is_selected_dbase_module_document(document)
                 document._dbase_program_selected = self._is_selected_dbase_program_document(document)
+                document._dbase_module_start_allowed = self._dbase_module_start_allows_document(document)
                 document._dbase_module_active_profile_kind = (
                     self._project_named_current_scope()[1]
                     if document._dbase_module_selected else ""
@@ -137766,6 +138083,8 @@ border: 2px solid #2a69aa;
             """Link the selected Module as EXE/DLL plus associated Programme .o files."""
             if not self._is_selected_dbase_module_document(document):
                 return False
+            if not self._dbase_module_start_allows_document(document, report=True):
+                return False
             document._dbase_module_selected = True
             document._dbase_module_link_digest = ""
             document.refresh_project_module_link_buttons()
@@ -137825,11 +138144,13 @@ border: 2px solid #2a69aa;
                 # the PE32+ linker or silently rebuild from stale sources.
                 parser = parse_coff64_object if target == "pe64" else parse_coff32_object
                 expected_entry = "__d64_dll_entry" if scope_kind == "library" else "_start"
+                parsed_inputs = []
                 for number, path in enumerate(object_inputs):
                     binary = Path(path).read_bytes()
                     if not _coff_target_header_matches(binary, target):
                         raise ValueError(f"COFF-Architektur passt nicht zu {target}: {path}")
                     parsed = parser(binary)
+                    parsed_inputs.append(parsed)
                     symbols = {str(sym).casefold() for sym in parsed.symbols}
                     if number == 0 and expected_entry.casefold() not in symbols:
                         raise ValueError(
@@ -137842,6 +138163,28 @@ border: 2px solid #2a69aa;
                             "Bitte das Blatt unter Programme mit Stage 668 erneut "
                             "kompilieren und assemblieren."
                         )
+                from dbase_project_units import validate_project_units
+                from d64dbase import DBaseCompilerError
+                try:
+                    unit_plan = self._dbase_project_unit_plan(document, document.raw_editor.toPlainText())
+                except DBaseCompilerError as exc:
+                    raise ValueError(str(exc)) from exc
+                if unit_plan is None:
+                    raise ValueError("Stage 725: Projektzuordnung fehlt")
+                validate_project_units(parsed_inputs, unit_plan)
+                from dbase_project_exceptions import validate_project_objects
+                _exception_fingerprint = validate_project_objects(
+                    parsed_inputs, dll=scope_kind == "library")
+                if _exception_fingerprint is not None:
+                    from d64dbase import DBaseCompilerError
+                    try:
+                        _current_registry = self._dbase_project_exception_registry(
+                            document, document.raw_editor.toPlainText())
+                    except DBaseCompilerError as exc:
+                        raise ValueError(str(exc)) from exc
+                    if _current_registry is None:
+                        raise ValueError("Stage 718: Startmodul/Projektzuordnung fehlt")
+                    validate_project_objects(parsed_inputs, expected=_current_registry[0])
                 for source, obj in zip(program_sources, object_inputs[1:]):
                     if (Path(source).is_file()
                             and Path(source).stat().st_mtime_ns > Path(obj).stat().st_mtime_ns):
@@ -139075,6 +139418,8 @@ border: 2px solid #2a69aa;
             """Do not enable Start based on a stale path from an earlier build."""
             document = document or self._build_menu_active_document()
             if document is None:
+                return False
+            if not self._dbase_module_start_allows_document(document):
                 return False
             output = getattr(document, "assembled_program_path", None)
             if getattr(document, "build_target", None) in {"linux32", "linux64"} and not sys.platform.startswith("linux"):
@@ -141506,6 +141851,8 @@ border: 2px solid #2a69aa;
             self,
             document: DocumentEditor,
         ) -> bool:
+            if not self._dbase_module_start_allows_document(document, report=True):
+                return False
             output_path = document.assembled_program_path
             if output_path is None:
                 return False
@@ -142370,7 +142717,7 @@ border: 2px solid #2a69aa;
             layout.addWidget(splitter, 1)
             self.left_dock.setWidget(container)
             self.left_dock.setTitleBarWidget(DockTitleBar(self.left_dock))
-            self.addDockWidget(Qt.LeftDockWidgetArea, self.left_dock)
+            self.addDockWidget(Qt.RightDockWidgetArea, self.left_dock)
             self.view_menu.addAction(self.left_dock.toggleViewAction())
 
         def _create_project_tab(self, parent: QWidget) -> QWidget:
@@ -142434,6 +142781,7 @@ border: 2px solid #2a69aa;
             self.project_tree.setStyleSheet(
                 self._project_tree_checkbox_stylesheet()
                 + self._project_named_tree_header_stylesheet()
+                + self._project_tree_selection_stylesheet()
             )
             # Stage 606: TreeList and the eight project-name rows have separate
             # vertical resize areas. The lower part scrolls without squeezing
@@ -143676,6 +144024,7 @@ border: 2px solid #2a69aa;
                                     Path(_path_text),
                                     title=str(_entry.get("title", "")),
                                     mark_modified=False,
+                                    start=_parse_project_bool(_entry.get("start", ""), False),
                                 )
                         _group.setExpanded(True)
 
@@ -144205,6 +144554,129 @@ border: 2px solid #2a69aa;
                 self.set_project_modified(True)
             return child
 
+        def _dbase_module_start_item(self):
+            """Return the single checked Module leaf, even if it is not saved yet."""
+            group = getattr(self, "project_dbase_group_nodes", {}).get("modules")
+            if group is not None:
+                for index in range(group.childCount()):
+                    leaf = group.child(index)
+                    if leaf.checkState(0) == Qt.Checked:
+                        return leaf
+            return None
+
+        def _init_dbase_module_checkbox(self, item, *, start=False) -> None:
+            old_guard = getattr(self, "_project_checkbox_guard", False)
+            self._project_checkbox_guard = True
+            try:
+                checked = bool(start and self._dbase_module_start_item() is None)
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(0, Qt.Checked if checked else Qt.Unchecked)
+                item.setData(0, Qt.UserRole + 316, checked)
+            finally:
+                self._project_checkbox_guard = old_guard
+
+        def _dbase_module_checkbox_changed(self, item) -> None:
+            # itemChanged also fires for text, tooltip, icon and path changes.
+            # Ignore those; only the actual check-state transition matters.
+            checked = item.checkState(0) == Qt.Checked
+            previous = item.data(0, Qt.UserRole + 316)
+            if previous is None or bool(previous) == checked:
+                return
+            old_guard = getattr(self, "_project_checkbox_guard", False)
+            self._project_checkbox_guard = True
+            try:
+                item.setData(0, Qt.UserRole + 316, checked)
+                group = item.parent()
+                if checked and group is not None:
+                    for index in range(group.childCount()):
+                        other = group.child(index)
+                        if other is not item and other.checkState(0) == Qt.Checked:
+                            other.setCheckState(0, Qt.Unchecked)
+                            other.setData(0, Qt.UserRole + 316, False)
+            finally:
+                self._project_checkbox_guard = old_guard
+            self.set_project_modified(True)
+            # A native checkbox click can also emit itemClicked in the same
+            # event dispatch. Treat it as a selection change, not an open.
+            self._dbase_module_checkbox_event_item = item
+            def clear_checkbox_event():
+                if getattr(self, "_dbase_module_checkbox_event_item", None) is item:
+                    self._dbase_module_checkbox_event_item = None
+            QTimer.singleShot(0, clear_checkbox_event)
+            # A different module may overwrite the same project EXE. Never
+            # reuse a previously linked image after changing its entry owner.
+            tabs = getattr(self, "document_tabs", None)
+            if tabs is not None:
+                for index in range(tabs.count()):
+                    document = tabs.widget(index)
+                    if self._dbase_module_item_for_document(document) is not None:
+                        document._dbase_module_link_digest = ""
+                        document._dbase_module_start_allowed = self._dbase_module_start_allows_document(document)
+                        document.refresh_project_module_link_buttons()
+            ready = getattr(self, "_build_menu_ready_document", None)
+            if self._dbase_module_item_for_document(ready) is not None:
+                self._build_menu_ready_document = None
+                self._build_menu_ready_path = None
+                self._build_menu_ready_target = None
+            self._update_document_actions()
+
+        def _dbase_module_item_for_document(self, document):
+            """Resolve by real path, not by the tree selection or stale item refs."""
+            if not isinstance(document, DocumentEditor) or not document.is_dbase_document:
+                return None
+            group = getattr(self, "project_dbase_group_nodes", {}).get("modules")
+            if group is None:
+                return None
+            path = document.path
+            for index in range(group.childCount()):
+                leaf = group.child(index)
+                if path is None:
+                    if getattr(document, "_dbase_project_tree_item", None) is leaf:
+                        return leaf
+                    continue
+                value = str(leaf.data(0, Qt.UserRole + 302) or "").strip()
+                if value and os.path.normcase(str(Path(value).resolve())) == os.path.normcase(str(Path(path).resolve())):
+                    return leaf
+            return None
+
+        def _dbase_program_item_for_document(self, document):
+            """Stage 698: match the actual Programme leaf by the old editor path."""
+            if not isinstance(document, DocumentEditor) or not document.is_dbase_document:
+                return None
+            if document.path is None:
+                return None
+            group = getattr(self, "project_dbase_group_nodes", {}).get("programs")
+            if group is None:
+                return None
+            try:
+                wanted = os.path.normcase(str(Path(document.path).resolve()))
+            except (OSError, ValueError):
+                return None
+            for index in range(group.childCount()):
+                leaf = group.child(index)
+                if self._project_item_kind(leaf) != PROJECT_NODE_DBASE_FILE:
+                    continue
+                value = str(leaf.data(0, Qt.UserRole + 302) or "").strip()
+                if not value:
+                    continue
+                try:
+                    if os.path.normcase(str(Path(value).resolve())) == wanted:
+                        return leaf
+                except (OSError, ValueError):
+                    continue
+            return None
+
+        def _dbase_module_start_allows_document(self, document, *, report=False) -> bool:
+            """With no marked leaf, preserve Stage 696's legacy build workflow."""
+            selected = self._dbase_module_start_item()
+            leaf = self._dbase_module_item_for_document(document)
+            allowed = selected is None or leaf is None or selected is leaf
+            if not allowed and report:
+                self.show_error("dBASE-Startdatei",
+                    f"Als Startdatei ist '{selected.text(0)}' ausgewählt. "
+                    "Bitte dieses Modul öffnen oder die Startdatei im Projektbaum ändern.")
+            return allowed
+
         def _add_project_dbase_entry(
             self,
             role: str,
@@ -144212,6 +144684,7 @@ border: 2px solid #2a69aa;
             *,
             title: str = "",
             mark_modified: bool = True,
+            start: bool = False,
         ) -> Optional[QTreeWidgetItem]:
             """Fuegt eine Datei in einen festen dBase-Unterknoten ein."""
             role = str(role or "").strip().casefold()
@@ -144233,12 +144706,15 @@ border: 2px solid #2a69aa;
                 if existing.casefold() == path_text.casefold():
                     self.project_tree.setCurrentItem(child)
                     return child
-            display_title = str(title or "").strip() or resolved.name or path_text
+            display_title = (resolved.name if role == "modules" else
+                             str(title or "").strip() or resolved.name or path_text)
             child = QTreeWidgetItem(group, [display_title])
             child.setData(0, Qt.UserRole + 301, "dbase")
             child.setData(0, Qt.UserRole + 302, path_text)
             child.setData(0, Qt.UserRole + 303, PROJECT_NODE_DBASE_FILE)
             child.setData(0, Qt.UserRole + 306, role)
+            if role == "modules":
+                self._init_dbase_module_checkbox(child, start=start)
             child.setToolTip(0, path_text)
             child.setIcon(0, self.icon_provider.icon(QFileInfo(path_text)))
             group.setExpanded(True)
@@ -144381,6 +144857,10 @@ border: 2px solid #2a69aa;
             if column != 0 or getattr(self, "_project_checkbox_guard", False):
                 return
             kind = self._project_item_kind(item)
+            if (kind == PROJECT_NODE_DBASE_FILE and
+                    str(item.data(0, Qt.UserRole + 306) or "").casefold() == "modules"):
+                self._dbase_module_checkbox_changed(item)
+                return
             if kind == PROJECT_NODE_TURBO_HELP_FILE:
                 if item.checkState(0) == Qt.Checked:
                     self._turbo_help_mark_main(item)
@@ -144523,10 +145003,13 @@ border: 2px solid #2a69aa;
                         continue
                     _path_value = str(_child.data(0, Qt.UserRole + 302) or "").strip()
                     if _path_value:
-                        entries[_entry_key].append({
-                            "title": _child.text(0),
+                        _entry = {
+                            "title": Path(_path_value).name if _role == "modules" else _child.text(0),
                             "path": _path_value,
-                        })
+                        }
+                        if _role == "modules":
+                            _entry["start"] = "true" if _child.checkState(0) == Qt.Checked else "false"
+                        entries[_entry_key].append(_entry)
 
             archive_root = getattr(self, "project_archive_root", None)
             if archive_root is not None:
@@ -147032,6 +147515,7 @@ border: 2px solid #2a69aa;
             if self._document_index(document) < 0:
                 return
             self.document_tabs.setCurrentWidget(document)
+            self._hide_dbase_program_file_information_for_document(document)
             self._sync_selected_dbase_module_link_buttons(document)
             self._update_document_tab(document)
             document.focus_preferred_editor()
@@ -148038,6 +148522,10 @@ border: 2px solid #2a69aa;
             Bestehende Dateien werden nie überschrieben. Neue Dateien werden
             in einem für ihren Designer lesbaren Grundformat erzeugt.
             """
+            # Every module creation entry point uses the in-memory path.
+            if role == "modules":
+                self._new_unsaved_dbase_module()
+                return
             spec = next(
                 (entry for entry in DBASE_NEW_MENU
                  if entry[1] == role and entry[4] == target), None
@@ -148152,7 +148640,8 @@ border: 2px solid #2a69aa;
             new_module_action = menu.addAction("Neu:  Module")
             actions = {}
             for caption, role, _extensions, _default, target in DBASE_NEW_MENU:
-                actions[menu.addAction(caption)] = (role, target)
+                if role != "modules":
+                    actions[menu.addAction(caption)] = (role, target)
             menu.addSeparator()
             toggle_action = menu.addAction(
                 "Knoten schließen" if item.isExpanded() else "Knoten öffnen"
@@ -148174,7 +148663,8 @@ border: 2px solid #2a69aa;
                 new_module_action = menu.addAction("Neu:  Module")
                 actions = {}
                 for caption, new_role, _ext, _default, target in DBASE_NEW_MENU:
-                    actions[menu.addAction(caption)] = (new_role, target)
+                    if new_role != "modules":
+                        actions[menu.addAction(caption)] = (new_role, target)
                 menu.addSeparator()
                 add_action = menu.addAction("Hinzufügen …")
                 clear_action = menu.addAction("Einträge löschen")
@@ -149219,6 +149709,10 @@ QFileDialog QComboBox QAbstractItemView {
                 and str(item.data(0, Qt.UserRole + 301) or "").casefold() == "pascal"
             ):
                 return
+            if (kind == PROJECT_NODE_DBASE_GROUP
+                    and str(item.data(0, Qt.UserRole + 306) or "").casefold() == "programs"):
+                # Stage 710: the single-click handler already opens this dock.
+                return
             if kind == PROJECT_NODE_DBASE_FILE or (
                 kind == PROJECT_NODE_RESOURCE_FILE
                 and str(item.data(0, Qt.UserRole + 301) or "").casefold() == "dbase"
@@ -149243,6 +149737,9 @@ QFileDialog QComboBox QAbstractItemView {
 
 
         def _on_project_c64_leaf_clicked(self, item: QTreeWidgetItem, _column: int = 0) -> None:
+            if getattr(self, "_dbase_module_checkbox_event_item", None) is item:
+                self._dbase_module_checkbox_event_item = None
+                return
             if QApplication.keyboardModifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
                 return
             _turbo_kind = self._project_item_kind(item)
@@ -149256,6 +149753,11 @@ QFileDialog QComboBox QAbstractItemView {
             # Stage 663: switching to another tree leaf closes the Help dock,
             # but does not close the persistent Projekt-Informationen tree.
             if not self._hide_turbo_help_for_project_leaf(item):
+                return
+            if (_turbo_kind == PROJECT_NODE_DBASE_GROUP
+                    and str(item.data(0, Qt.UserRole + 306) or "").casefold() == "programs"):
+                item.setExpanded(True)
+                self.show_dbase_program_file_information()
                 return
             if self._project_item_kind(item) == PROJECT_NODE_C64_SPRITE_FILE:
                 self.open_project_item(item)
@@ -150714,6 +151216,23 @@ QFileDialog QComboBox QAbstractItemView {
             parent.takeChild(parent.indexOfChild(item))
             self.set_project_modified(True)
 
+        def _open_dbase_module_leaf_with_prelude(self, item, path: Path) -> bool:
+            """Open Module or Programme leaves using the shared animated splash."""
+            def open_module() -> bool:
+                if not self.open_document(path, language_override="dbase"):
+                    return False
+                # open_document selects the correct language tab (PRG may also
+                # be open in the C64 editor). Do not select a binary tab by path.
+                document = self.current_document()
+                if not isinstance(document, DocumentEditor) or not document.is_dbase_document:
+                    return False
+                self._project_activate_document_tab(document)
+                self.statusBar().showMessage(f"{path.name}: dBASE-Texteditor geöffnet", 6000)
+                return True
+
+            return self.run_with_operation_prelude(
+                "dBASE-Editor", f"{path.name} wird geladen …", open_module)
+
         def open_project_item(
             self,
             item: QTreeWidgetItem,
@@ -150829,6 +151348,11 @@ QFileDialog QComboBox QAbstractItemView {
                     return
                 self.show_windows_resource_editor(path, target=target)
                 return
+            if (kind == PROJECT_NODE_DBASE_GROUP
+                    and str(item.data(0, Qt.UserRole + 306) or "").casefold() == "programs"):
+                item.setExpanded(True)
+                self.show_dbase_program_file_information()
+                return
             if kind in {
                 PROJECT_NODE_PASCAL_TARGET,
                 PROJECT_NODE_PASCAL_MODULE_ROOT,
@@ -150851,15 +151375,10 @@ QFileDialog QComboBox QAbstractItemView {
                         f"Datei nicht gefunden:\n{path}",
                     )
                     return
-                if role in {"programs", "modules"}:
-                    if self.open_document(path, language_override="dbase"):
-                        self._project_activate_document_tab(
-                            self._find_open_document(path)
-                        )
-                        self._remember_recent_file(path)
-                        self.statusBar().showMessage(
-                            f"{path.name}: dBase-Texteditor geöffnet", 6000
-                        )
+                # Stage 699: Module und Programme nutzen denselben animierten
+                # Lade-Vorspann und aktivieren den richtigen dBASE-Texttab.
+                if role in {"modules", "programs"}:
+                    self._open_dbase_module_leaf_with_prelude(item, path)
                 elif role == "forms":
                     self.open_project_wfm_with_prelude(path)
                 elif role == "tables":
@@ -151126,6 +151645,219 @@ QFileDialog QComboBox QAbstractItemView {
             if visible:
                 QTimer.singleShot(0, self._sync_turbo_help_project_information_side)
 
+        def _dbase_program_file_information_entries(self):
+            """Use only the current Programme group; never the editor selection."""
+            group = getattr(self, "project_dbase_group_nodes", {}).get("programs")
+            if group is None:
+                return []
+            return [
+                (leaf.text(0), str(leaf.data(0, Qt.UserRole + 302) or ""))
+                for leaf in (group.child(i) for i in range(group.childCount()))
+                if self._project_item_kind(leaf) == PROJECT_NODE_DBASE_FILE
+            ]
+
+        def _ensure_dbase_program_file_information_dock(self):
+            dock = getattr(self, "dbase_program_file_information_dock", None)
+            if dock is not None:
+                return dock
+            dock = QDockWidget("Datei-Informationen", self)
+            dock.setObjectName("dbase_program_file_information_dock")
+            dock.setFeatures(self._dock_features())
+            dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+            dock.setMinimumWidth(300)
+            scroll = QScrollArea(dock)
+            scroll.setObjectName("dbase_program_file_information_scroll")
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            dock.setWidget(scroll)
+            dock.setTitleBarWidget(DockTitleBar(dock))
+            self.dbase_program_file_information_dock = dock
+            self._dbase_program_file_info_scroll = scroll
+
+            self.view_menu.addAction(dock.toggleViewAction())
+            self._assign_widget_property_ids(dock)
+
+            # Debounce updates when a project is loaded or a leaf is renamed.
+            timer = QTimer(dock)
+            timer.setSingleShot(True)
+            timer.setInterval(120)
+            timer.timeout.connect(self._refresh_dbase_program_file_information_if_visible)
+            self._dbase_program_file_info_timer = timer
+            model = self.project_tree.model()
+            for signal in (model.rowsInserted, model.rowsRemoved, model.dataChanged, model.modelReset):
+                signal.connect(self._schedule_dbase_program_file_information_refresh)
+            dock.visibilityChanged.connect(self._schedule_dbase_program_file_information_refresh)
+            dock.visibilityChanged.connect(self._schedule_dbase_program_file_information_resize)
+            dock.dockLocationChanged.connect(self._schedule_dbase_program_file_information_resize)
+            dock.topLevelChanged.connect(self._schedule_dbase_program_file_information_resize)
+            return dock
+
+        def _dock_project_information_on_left(self):
+            """Default project view: project at left, file browser at right.
+
+            Keep the file browser's visibility and leave floating browsers alone.
+            The historic attribute names are used by other workspaces.
+            """
+            anchor = self.right_dock
+            browser = getattr(self, "left_dock", None)
+            if (browser is not None and not browser.isFloating()
+                    and self.dockWidgetArea(browser) == Qt.LeftDockWidgetArea):
+                hidden = browser.isHidden()
+                self.addDockWidget(Qt.RightDockWidgetArea, browser)
+                browser.setVisible(not hidden)
+            if anchor.isFloating() or self.dockWidgetArea(anchor) != Qt.LeftDockWidgetArea:
+                self.addDockWidget(Qt.LeftDockWidgetArea, anchor)
+                anchor.setFloating(False)
+            self._enforce_project_information_dock_width()
+
+        def _dock_dbase_program_file_information_next_to_project(self, dock):
+            """Re-establish the left-to-right pair even after old saved layouts."""
+            self._dock_project_information_on_left()
+            anchor = self.right_dock
+            # Qt would tabify the new dock if the anchor is itself tabified.
+            # Detach the anchor from that group only when necessary.
+            if any(other is not dock for other in self.tabifiedDockWidgets(anchor)):
+                self.removeDockWidget(anchor)
+                self.addDockWidget(Qt.LeftDockWidgetArea, anchor)
+            anchor.show()
+            # Removing the existing dock also discards a previous vertical or
+            # tabbed relation. Re-split only on explicit Programme activation.
+            if self.dockWidgetArea(dock) != Qt.NoDockWidgetArea or dock.isFloating():
+                self.removeDockWidget(dock)
+            self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+            dock.setFloating(False)
+            self.splitDockWidget(anchor, dock, Qt.Horizontal)
+
+        def _schedule_dbase_program_file_information_resize(self, *_args):
+            dock = getattr(self, "dbase_program_file_information_dock", None)
+            if dock is not None and dock.isVisible() and not dock.isFloating():
+                # Wait until Qt has allocated the central and dock geometries.
+                QTimer.singleShot(0, self._resize_dbase_program_file_information_dock)
+
+        def _resize_dbase_program_file_information_dock(self):
+            """Use half the horizontal space left after the other docks."""
+            dock = getattr(self, "dbase_program_file_information_dock", None)
+            if dock is None or not dock.isVisible() or dock.isFloating():
+                return
+            if self.dockWidgetArea(dock) not in (Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea):
+                return
+            anchor = getattr(self, "right_dock", None)
+            center = self.centralWidget()
+            if center is not None and center.isVisible():
+                # Right of the project dock, excluding other occupied areas.
+                # The file dock already occupies part of the free space.
+                available = center.width() + dock.width()
+            else:
+                available = self.contentsRect().width()
+                for other in (anchor, getattr(self, "left_dock", None)):
+                    if (other is not None and other.isVisible() and not other.isFloating()
+                            and self.dockWidgetArea(other) in (Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea)):
+                        available -= other.width()
+            target = max(300, int(available) // 2)
+            if abs(dock.width() - target) > 1:
+                if (anchor is not None and anchor.isVisible() and not anchor.isFloating()
+                        and self.dockWidgetArea(anchor) == self.dockWidgetArea(dock)):
+                    # Ask Qt to retain the project width while resizing its
+                    # horizontal neighbor, rather than resizing both implicitly.
+                    self.resizeDocks([anchor, dock], [anchor.width(), target], Qt.Horizontal)
+                else:
+                    self.resizeDocks([dock], [target], Qt.Horizontal)
+
+        def _hide_dbase_program_file_information_for_document(self, document):
+            """Close only the file-information view when dBASE code is activated."""
+            dock = getattr(self, "dbase_program_file_information_dock", None)
+            if (dock is not None and isinstance(document, DocumentEditor)
+                    and document.is_dbase_document):
+                dock.hide()
+
+        def _dbase_program_file_information_tab_clicked(self, index):
+            # currentChanged is not emitted when the already-active tab is clicked.
+            if index >= 0:
+                self._hide_dbase_program_file_information_for_document(
+                    self.document_tabs.widget(index))
+
+        def _schedule_dbase_program_file_information_refresh(self, *_args):
+            dock = getattr(self, "dbase_program_file_information_dock", None)
+            if dock is not None and dock.isVisible():
+                self._dbase_program_file_info_timer.start()
+
+        def _refresh_dbase_program_file_information_if_visible(self):
+            dock = getattr(self, "dbase_program_file_information_dock", None)
+            if dock is not None and dock.isVisible():
+                self._refresh_dbase_program_file_information()
+
+        def _refresh_dbase_program_file_information(self):
+            from dbase_program_file_information import read_program_file_information
+
+            scroll = self._dbase_program_file_info_scroll
+            old_position = scroll.verticalScrollBar().value()
+            content = QWidget(scroll)
+            layout = QVBoxLayout(content)
+            layout.setContentsMargins(6, 6, 6, 6)
+            layout.setSpacing(8)
+            entries = self._dbase_program_file_information_entries()
+            if not entries:
+                empty = QLabel("Keine Dateien unter dBASE Programme → Programme.", content)
+                empty.setWordWrap(True)
+                layout.addWidget(empty)
+            for title, path in entries:
+                info = read_program_file_information(title, path)
+                group = QGroupBox(info.title.replace("&", "&&"), content)
+                group.setObjectName("dbase_program_file_info_group")
+                group.setToolTip(info.path)
+                form = QGridLayout(group)
+                form.setColumnStretch(1, 1)
+                form.setHorizontalSpacing(8)
+                form.setVerticalSpacing(4)
+                rows = (("Pfad:", info.path), ("Größe:", info.size),
+                        ("Rechte:", None), ("Erstellt am:", info.created),
+                        ("Modifiziert:", info.modified), ("Zeilen:", info.lines),
+                        ("Prozeduren:", info.procedures), ("Funktionen:", info.functions),
+                        ("Klassen:", info.classes))
+                for row, (label, value) in enumerate(rows):
+                    caption = QLabel(label, group)
+                    form.addWidget(caption, row, 0, Qt.AlignTop if value is None else Qt.AlignVCenter)
+                    if value is None:
+                        field = QListWidget(group)
+                        field.setObjectName("dbase_program_file_rights")
+                        field.setEditTriggers(QAbstractItemView.NoEditTriggers)
+                        field.setAlternatingRowColors(True)
+                        field.addItems(list(info.rights))
+                        field.setMinimumWidth(0)
+                        field.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+                        row_height = max(field.fontMetrics().lineSpacing() + 4, field.sizeHintForRow(0))
+                        field.setFixedHeight(row_height * min(max(len(info.rights), 1), 6) + 2 * field.frameWidth() + 18)
+                    else:
+                        field = QLineEdit(value, group)
+                        field.setReadOnly(True)
+                        field.setMinimumWidth(0)
+                        field.setToolTip(value)
+                    caption.setBuddy(field)
+                    form.addWidget(field, row, 1)
+                if info.error:
+                    error_label = QLabel(info.error, group)
+                    error_label.setTextFormat(Qt.PlainText)
+                    error_label.setWordWrap(True)
+                    form.addWidget(error_label, len(rows), 0, 1, 2)
+                layout.addWidget(group)
+            layout.addStretch(1)
+            old_content = scroll.takeWidget()
+            if old_content is not None:
+                old_content.deleteLater()
+            scroll.setWidget(content)
+            scroll.verticalScrollBar().setValue(old_position)
+            self._assign_widget_property_ids(content)
+
+        def show_dbase_program_file_information(self):
+            dock = self._ensure_dbase_program_file_information_dock()
+            self._dock_dbase_program_file_information_next_to_project(dock)
+            self._refresh_dbase_program_file_information()
+            dock.show()
+            dock.raise_()
+            self._dbase_program_file_info_timer.stop()
+            self._schedule_dbase_program_file_information_resize()
+
         def _create_right_dock(self) -> None:
             self.right_dock = QDockWidget("Projekt / Informationen", self)
             self.right_dock.setObjectName("d64_content_dock")
@@ -151283,7 +152015,7 @@ QFileDialog QComboBox QAbstractItemView {
             self.right_dock.visibilityChanged.connect(
                 self._project_information_dock_visibility_changed
             )
-            self.addDockWidget(Qt.RightDockWidgetArea, self.right_dock)
+            self.addDockWidget(Qt.LeftDockWidgetArea, self.right_dock)
             self._enforce_project_information_dock_width()
             QTimer.singleShot(0, self._enforce_project_information_dock_width)
             self.view_menu.addAction(self.right_dock.toggleViewAction())
@@ -152805,15 +153537,14 @@ QFileDialog QComboBox QAbstractItemView {
             if state is not None:
                 self.restoreState(state)
 
-            # Stage ASM 63: Alte gespeicherte Layouts dürfen das Projekt-Dock
-            # nicht oben/unten wiederherstellen. Links und rechts sind die
-            # einzigen gültigen Dockbereiche. Ein frei schwebendes Dock bleibt
-            # frei schwebend und kann anschließend an eine Seite gezogen werden.
+            # Stage 712: Ungültige gespeicherte Dockbereiche auf links
+            # zurücksetzen. _focus_project_panel_on_startup() stellt danach
+            # auch bei früheren Rechts-/Floating-Layouts die linke Seite her.
             _project_dock = getattr(self, "right_dock", None)
             if _project_dock is not None and not _project_dock.isFloating():
                 _area = self.dockWidgetArea(_project_dock)
                 if _area not in (Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea):
-                    self.addDockWidget(Qt.RightDockWidgetArea, _project_dock)
+                    self.addDockWidget(Qt.LeftDockWidgetArea, _project_dock)
             # Stage 212: Alte QSettings-Zustände dürfen keine Vollbreite des
             # Projekt/Informationen-Docks wiederherstellen.
             self._enforce_project_information_dock_width()

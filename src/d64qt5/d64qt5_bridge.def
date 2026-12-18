@@ -1,190 +1,248 @@
+; –---------------------------------------------------------------------------
+; File:  libd64_qt5.def
+; Autor; (c) 2026 hand crafted by Jens Kallup - paule32
+; all rights reserved.
+; –---------------------------------------------------------------------------
 LIBRARY libd64_qt5
 EXPORTS
-    DBaseGetRuntimeContext @1
-    DBaseGetUpperTable @2
-    DBaseGetLowerTable @3
-    DBaseUpperBuffer @4
-    DBaseLowerBuffer @5
-    DBaseQtSetWorkstationMode @6
-    DBaseQtInitialize @7
-    DBaseQtInitializeGui @8
-    DBaseQtShowWindow @9
-    DBaseQtProcessEvents @10
-    DBaseQtSetDebugVisible @11
-    DBaseQtAppendConsole @12
-    DBaseQtAppendDebug @13
-    DBaseQtSetColorNormal @14
-    DBaseQtSetOutputColor @15
-    DBaseQtClearScreen @16
-    DBaseQtClearScreenChar @17
-    DBaseQtClearScreenColor @18
-    DBaseQtSetBorderColor @19
-    DBaseQtSessionCreate @20
-    DBaseQtGetLoginSession @21
-    DBaseQtSessionLogin @22
-    DBaseQtDatabaseCreate @23
-    DBaseQtDatabaseSetPath @24
-    DBaseQtDatabaseSetDatabaseName @25
-    DBaseQtDatabaseSetUserName @26
-    DBaseQtDatabaseSetPassword @27
-    DBaseQtDatabaseSetAlias @28
-    DBaseQtDatabaseSetSession @29
-    DBaseQtDatabaseSetActive @30
-    DBaseQtDatabaseOpen @31
-    DBaseQtDatabaseClose @32
-    DBaseQtDatabaseCommit @33
-    DBaseQtEnsureDefaultMenu @34
-    DBaseQtMenuCreate @35
-    DBaseQtMenuSetText @36
-    DBaseQtMenuSetSeparator @37
-    DBaseQtMenuSetShortcut @38
-    DBaseQtMenuSetOnClick @39
-    DBaseQtFormCreate @40
-    DBaseQtControlCreate @41
-    DBaseQtControlCreateEx @42
-    DBaseQtObjectBindEvent @43
-    DBaseQtNonVisualCreate @44
-    DBaseQtTimerCreate @45
-    DBaseQtTimerSetInterval @46
-    DBaseQtTimerSetActive @47
-    DBaseQtConsoleWrite @48
-    DBaseQtWidgetSetGeometry @49
-    DBaseQtWidgetSetText @50
-    DBaseQtWidgetSetProperty @51
-    DBaseQtWidgetSetBackColor @52
-    DBaseQtWidgetSetBorderColor @53
-    DBaseQtWidgetSetBorderWidth @54
-    DBaseQtWidgetSetRadius @55
-    DBaseQtWidgetSetFont @56
-    DBaseQtFormOpen @57
-    DBaseQtMarkProgramFinished @58
-    DBaseQtExec @59
-    DBaseQtShutdownRequested @60
-    DBaseQtShutdown @61
-    DBaseQtSetDebugTheme @62
-    D64GetRuntimeAbiInfo @63
-    DBaseQtWidgetSetProperties @64
-    DBaseQtFormApplyExternalUi @1005
-    DBaseUtf8Substring @1006
-    DBaseUtf8SubstringUpper @1007
-    DBaseUtf8SubstringLower @1008
-    DBaseUtf8Upper @1009
-    DBaseUtf8Lower @1010
-    DBaseQtRuntimeStartup @1011
-    DBaseQtRuntimeShutdown @1012
-    DBaseQtWfmModalParameter @1013
-    DBaseQtFormRun @1014
-    DBaseQtPrologInitialize @1001
-    DBaseQtPrologWrite @1002
-    DBaseQtPrologReadLine @1003
-    DBaseQtPrologShutdown @1004
-    DBaseQtWfmSessionInvoke @1015
-    DBaseQtFillBackground @1016
-    DBaseQtHelpShowMo @1017
-    DBaseQtHelpShowTopicId @1018
-    DBaseQtRuntimeWrite @1019
-    DBaseQtBindOutputState @1020
-    DBaseQtRuntimeWriteText @1021
-    ; Stage 675: former libd64_console.dll ABI (no ordinal conflicts).
-    d64_console_init @1022
-    d64_console_restore @1023
-    d64_console_write_text @1024
-    d64_console_write_int @1025
-    d64_console_write_double @1026
-    d64_console_write_char @1027
-    d64_console_newline @1028
-    d64_console_clear @1029
-    d64_console_read_line @1030
-    d64_console_read_int @1031
-    d64_console_read_string @1032
+    DBaseGetRuntimeContext              @1
+    DBaseGetUpperTable                  @2
+    DBaseGetLowerTable                  @3
+    
+    DBaseUpperBuffer                    @4
+    DBaseLowerBuffer                    @5
+    
+    DBaseQtSetWorkstationMode           @6
+    DBaseQtInitialize                   @7
+    DBaseQtInitializeGui                @8
+    DBaseQtShowWindow                   @9
+    DBaseQtProcessEvents                @10
+    DBaseQtSetDebugVisible              @11
+    
+    DBaseQtAppendConsole                @12
+    DBaseQtAppendDebug                  @13
+    
+    DBaseQtSetColorNormal               @14
+    DBaseQtSetOutputColor               @15
+    
+    DBaseQtClearScreen                  @16
+    DBaseQtClearScreenChar              @17
+    DBaseQtClearScreenColor             @18
+    
+    DBaseQtSetBorderColor               @19
+    DBaseQtSessionCreate                @20
+    DBaseQtGetLoginSession              @21
+    DBaseQtSessionLogin                 @22
+    
+    DBaseQtDatabaseCreate               @23
+    DBaseQtDatabaseSetPath              @24
+    DBaseQtDatabaseSetDatabaseName      @25
+    DBaseQtDatabaseSetUserName          @26
+    DBaseQtDatabaseSetPassword          @27
+    DBaseQtDatabaseSetAlias             @28
+    DBaseQtDatabaseSetSession           @29
+    DBaseQtDatabaseSetActive            @30
+    DBaseQtDatabaseOpen                 @31
+    DBaseQtDatabaseClose                @32
+    DBaseQtDatabaseCommit               @33
+    
+    DBaseQtEnsureDefaultMenu            @34
+    
+    DBaseQtMenuCreate                   @35
+    DBaseQtMenuSetText                  @36
+    DBaseQtMenuSetSeparator             @37
+    DBaseQtMenuSetShortcut              @38
+    DBaseQtMenuSetOnClick               @39
+    
+    DBaseQtFormCreate                   @40
+    
+    DBaseQtControlCreate                @41
+    DBaseQtControlCreateEx              @42
+    
+    DBaseQtObjectBindEvent              @43
+    DBaseQtNonVisualCreate              @44
+    
+    DBaseQtTimerCreate                  @45
+    DBaseQtTimerSetInterval             @46
+    DBaseQtTimerSetActive               @47
+    
+    DBaseQtConsoleWrite                 @48
+    
+    DBaseQtWidgetSetGeometry            @49
+    DBaseQtWidgetSetText                @50
+    DBaseQtWidgetSetProperty            @51
+    DBaseQtWidgetSetBackColor           @52
+    DBaseQtWidgetSetBorderColor         @53
+    DBaseQtWidgetSetBorderWidth         @54
+    DBaseQtWidgetSetRadius              @55
+    DBaseQtWidgetSetFont                @56
+    
+    DBaseQtFormOpen                     @57
+    
+    DBaseQtMarkProgramFinished          @58
+    DBaseQtExec                         @59
+    
+    DBaseQtShutdownRequested            @60
+    DBaseQtShutdown                     @61
+    
+    DBaseQtSetDebugTheme                @62
+    D64GetRuntimeAbiInfo                @63
+    DBaseQtWidgetSetProperties          @64
+    DBaseQtFormApplyExternalUi          @65
 
-    ; Stage 678: freestanding native/JIT runtime exported by Qt DLL.
-    _jit_dynarray_setlength @2000
-    _jit_read_int @2001
-    _jit_read_string @2002
-    _jit_error_runtime @2003
-    _jit_error_array_bounds @2004
-    _jit_error_string_range @2005
-    _jit_error_nil_pointer @2006
-    _jit_error_out_of_memory @2007
-    _jit_error_divide_by_zero @2008
-    _jit_exception_push @2009
-    _jit_exception_pop @2010
-    _jit_raise @2011
-    _jit_setjmp @2012
-    _jit_longjmp @2013
-    _jit_memcpy @2014
-    _jit_memset @2015
-    _jit_memcmp @2016
-    _jit_memmove @2017
-    _jit_new_memory @2018
-    _jit_dispose_memory @2019
-    _jit_malloc @2020
-    _jit_calloc @2021
-    _jit_realloc @2022
-    _jit_free @2023
-    _jit_setlength_memory @2024
-    _jit_print_int @2025
-    _jit_print_text @2026
-    _jit_print_newline @2027
-    _jit_print_double @2028
-    _jit_print_char @2029
-    _jit_print_variant @2030
-    _jit_print_variant_array @2031
-    _jit_dynstring_setlength @2032
-    jit_dynstring_from_cstr @2033
-    _jit_dynstring_length @2034
-    _jit_dynstring_concat @2035
-    _jit_dynstring_copy @2036
-    _jit_dynstring_pos @2037
-    _jit_args_init @2038
-    _jit_args_shutdown @2039
-    _jit_param_count @2040
-    _jit_param_str_cstr @2041
-    _jit_command_line_cstr @2042
-    _jit_strdup @2043
-    _jit_strlen @2044
-    _jit_locale_user @2045
-    _jit_locale_system @2046
-    jit_object_instance_new @2047
-    jit_object_instance_free @2048
-    jit_object_free @2049
-    jit_object_class_type @2050
-    jit_object_error_set_hook @2051
-    jit_object_error_last @2052
-    jit_object_error_last_message @2053
-    jit_object_error_clear @2054
-    jit_class_parent @2055
-    jit_class_name @2056
-    jit_class_instance_size @2057
-    jit_inherits_from_class @2058
-    jit_inherits_from_object @2059
-    jit_get_virtual_vmt @2060
-    jit_get_virtual_object @2061
-    _jit_strncpy @2062
-    _jit_printf @2063
-    _jit_snprintf @2064
-    _jit_vprintf @2065
-    _jit_vsnprintf @2066
-    _jit_read_char @2067
-    _jit_ExitProcess @2068
-    _jit_GetCommandLineA @2069
-    jit_pas_inttostr @2070
-    jit_pas_strtoint @2071
-    jit_pas_cookie_initialize32 @2072
-    jit_pas_cookie_failure32 @2073
-    DBaseConsoleEnsure @2074
-    DBaseConsoleWrite @2075
-    DBaseConsoleShutdown @2076
-    DBaseConsoleSetTitle @2077
-    DBaseCharIsLowerCP1252 @2078
-    DBaseCharIsUpperCP1252 @2079
-    DBaseCharIsLowerUtf8 @2080
-    DBaseCharIsUpperUtf8 @2081
-    DBaseStringLengthN @2082
-    DBaseWfmClassifyType @2083
-    DBaseWfmFormatValue @2084
-    ; Stage 679: loader-level ABI guard for compact default TObject VMT.
-    jit_default_tobject_vmt_abi @2085
-    strlen=D64NativeStrlen @2100
-    memset=D64NativeMemset @2101
+    jit_vmt_inherit_abi                 @70
+    jit_default_tobject_vmt_abi         @71
+
+    DBaseUtf8Substring                  @100
+    DBaseUtf8SubstringUpper             @101
+    DBaseUtf8SubstringLower             @102
+    DBaseUtf8Upper                      @103
+    DBaseUtf8Lower                      @104
+
+    DBaseQtPrologInitialize             @105
+    DBaseQtPrologWrite                  @106
+    DBaseQtPrologReadLine               @107
+    DBaseQtPrologShutdown               @108
+
+    DBaseQtRuntimeStartup               @111
+    DBaseQtRuntimeShutdown              @112
+    DBaseQtWfmModalParameter            @113
+    DBaseQtFormRun                      @114
+
+    DBaseQtWfmSessionInvoke             @115
+    DBaseQtFillBackground               @116
+
+    DBaseQtHelpShowMo                   @117
+    DBaseQtHelpShowTopicId              @118
+
+    DBaseQtRuntimeWrite                 @119
+    DBaseQtBindOutputState              @120
+    DBaseQtRuntimeWriteText             @121
+
+    d64_console_init                    @122
+    d64_console_restore                 @123
+    d64_console_write_text              @124
+    d64_console_write_int               @125
+    d64_console_write_double            @126
+    d64_console_write_char              @127
+    d64_console_newline                 @128
+    d64_console_clear                   @129
+    d64_console_read_line               @130
+    d64_console_read_int                @131
+    d64_console_read_string             @132
+    
+    DBaseQtWriteIndirect                @133
+    DBaseQtMakeException                @134
+
+    _jit_dynarray_setlength             @150
+
+    _jit_read_int                       @151
+    _jit_read_string                    @152
+
+    _jit_error_runtime                  @153
+    _jit_error_array_bounds             @154
+    _jit_error_string_range             @155
+    _jit_error_nil_pointer              @156
+    _jit_error_out_of_memory            @157
+    _jit_error_divide_by_zero           @158
+
+    _jit_exception_push                 @159
+    _jit_exception_pop                  @160
+    _jit_raise                          @161
+    _jit_setjmp                         @162
+    _jit_longjmp                        @163
+
+    _jit_memcpy                         @164
+    _jit_memset                         @165
+    _jit_memcmp                         @166
+    _jit_memmove                        @167
+    _jit_new_memory                     @168
+    _jit_dispose_memory                 @169
+
+    _jit_malloc                         @170
+    _jit_calloc                         @171
+    _jit_realloc                        @172
+
+    _jit_free                           @173
+    _jit_setlength_memory               @174
+
+    _jit_print_int                      @175
+    _jit_print_text                     @176
+    _jit_print_newline                  @177
+    _jit_print_double                   @178
+    _jit_print_char                     @179
+    _jit_print_variant                  @180
+    _jit_print_variant_array            @181
+
+    _jit_dynstring_setlength            @182
+    jit_dynstring_from_cstr             @183
+
+    _jit_dynstring_length               @184
+    _jit_dynstring_concat               @185
+    _jit_dynstring_copy                 @186
+    _jit_dynstring_pos                  @187
+
+    _jit_args_init                      @188
+    _jit_args_shutdown                  @189
+
+    _jit_param_count                    @190
+    _jit_param_str_cstr                 @191
+    _jit_command_line_cstr              @192
+
+    _jit_strdup                         @193
+    _jit_strlen                         @194
+
+    _jit_locale_user                    @195
+    _jit_locale_system                  @196
+
+    jit_object_instance_new             @197
+    jit_object_instance_free            @198
+    jit_object_free                     @199
+    jit_object_class_type               @200
+    jit_object_error_set_hook           @201
+    jit_object_error_last               @202
+    jit_object_error_last_message       @203
+    jit_object_error_clear              @204
+
+    jit_class_parent                    @205
+    jit_class_name                      @206
+    jit_class_instance_size             @207
+
+    jit_inherits_from_class             @208
+    jit_inherits_from_object            @209
+
+    jit_get_virtual_vmt                 @210
+    jit_get_virtual_object              @211
+
+    _jit_strncpy                        @212
+    _jit_printf                         @213
+    _jit_snprintf                       @214
+    _jit_vprintf                        @215
+    _jit_vsnprintf                      @216
+    _jit_read_char                      @217
+    _jit_ExitProcess                    @218
+    _jit_GetCommandLineA                @219
+
+    jit_pas_inttostr                    @220
+    jit_pas_strtoint                    @221
+
+    jit_pas_cookie_initialize32         @222
+    jit_pas_cookie_failure32            @223
+
+    DBaseConsoleEnsure                  @224
+    DBaseConsoleWrite                   @225
+    DBaseConsoleShutdown                @226
+    DBaseConsoleSetTitle                @227
+
+    DBaseCharIsLowerCP1252              @228
+    DBaseCharIsUpperCP1252              @229
+    DBaseCharIsLowerUtf8                @230
+    DBaseCharIsUpperUtf8                @231
+
+    DBaseStringLengthN                  @232
+
+    DBaseWfmClassifyType                @233
+    DBaseWfmFormatValue                 @234
+    
+    strlen=D64NativeStrlen              @235
+    memset=D64NativeMemset              @236

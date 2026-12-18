@@ -38,6 +38,9 @@ typedef struct D64RuntimeAbiInfo {
 #pragma pack(pop)
 
 D64QT5_API const D64RuntimeAbiInfo *D64GetRuntimeAbiInfo(void);
+#ifdef _WIN32
+D64QT5_API unsigned int __cdecl jit_vmt_inherit_abi(void);
+#endif
 /* Stage 488: Linux ELF dynamic linker entrypoint (UTF-8 WFM JSON). */
 D64QT5_API int DBaseQtRunFormJson(const char *utf8Json);
 /* Stage 490: native Qt5 output terminal for .prg, no Python subprocess. */
@@ -140,6 +143,7 @@ typedef struct DBaseQtStaticText {
 } DBaseQtStaticText;
 D64QT5_API void DBaseQtBindOutputState(const DBaseQtOutputBindings *binding);
 D64QT5_API void DBaseQtRuntimeWriteText(const DBaseQtStaticText *text);
+#include "d64_stage715_runtime.h"
 
 // Stage 678: allocator and dBASE console moved from libd64_runtime.dll.
 D64QT5_API void* __cdecl _jit_malloc(unsigned size);

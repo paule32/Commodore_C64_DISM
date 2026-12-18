@@ -4,12 +4,14 @@
 This is deliberately a guarded post-pass. It operates only on a class emitter
 that explicitly confirms the TObject standard methods are built-ins and whose
 nine-entry table matches the known ABI. User-redefined TObject methods, ABI
-exports, and custom/inherited override tables are left intact. Replacements
-preserve the number of ASM source lines to keep diagnostics stable.
+exports, and custom/inherited override tables are left intact. Removed runs are compacted with %line directives to keep logical ASM
+locations stable without placeholder lines.
 """
 from __future__ import annotations
 
 import re
+
+from windows_asm_line_directives import _LINE, strip_line_directives
 
 _BUILTIN_MARKER = '; Stage 679: TObject builtin virtual methods; DLL fallback safe'
 _EXPECTED = ('__del__', 'free', 'freeinstance', 'classtype', 'classparent',
@@ -71,9 +73,17 @@ def compact_dbase_tobject_method_tables(assembly: str) -> tuple[str, int]:
     if not replacements:
         return assembly, 0
 
+    # Stage 700: report each optimization once per generated ASM file.
+    # Empty strings are deleted on emission, not written as blank lines.
+    emitted_notes: set[str] = set()
+
     def hide(i: int, note: str) -> None:
         newline = '\r\n' if lines[i].endswith('\r\n') else '\n' if lines[i].endswith('\n') else ''
-        lines[i] = f'    ; O3: {note}' + newline
+        if note in emitted_notes:
+            lines[i] = ""
+        else:
+            lines[i] = f'    ; O3: {note}' + newline
+            emitted_notes.add(note)
 
     for i in replacements:
         lines[i] = re.sub(r'\b__dbase_class_object\b', '0', lines[i], count=1, flags=re.I)
@@ -98,7 +108,7 @@ def compact_dbase_tobject_method_tables(assembly: str) -> tuple[str, int]:
         while block_end < len(code):
             item = code[block_end].strip()
             if (_SECTION.match(item) or _LABEL.fullmatch(item) or
-                    re.match(r"(?:global|export|import)\b", item, re.I)):
+                    re.match(r"(?:global|export|import)\b|%line\b", item, re.I)):
                 break
             block_end += 1
         body = code[first + 1:block_end]
@@ -131,17 +141,45 @@ def compact_dbase_tobject_method_tables(assembly: str) -> tuple[str, int]:
     # older runtime DLLs. This real (unreachable) call creates a PE import
     # that makes the Windows loader reject an incompatible old DLL early.
     # It also survives the Stage-668 Programme object/startup-stripping pass.
-    output = ''.join(lines)
-    capability_import = ('import __dbase_o3_default_vmt_abi, "libd64_qt5.dll", '
-                         '"jit_default_tobject_vmt_abi"\n')
-    first_text = re.search(r'^section \.text\s*$', output, re.I | re.M)
-    first_data = re.search(r'^section \.data\s*$', output, re.I | re.M)
-    if first_text and first_data and first_text.start() < first_data.start():
-        output = output[:first_text.start()] + capability_import + output[first_text.start():]
-        first_data = re.search(r'^section \.data\s*$', output, re.I | re.M)
-        output = (output[:first_data.start()] +
-                  '\n; Stage 679: O3 runtime ABI import guard\n'
-                  '__dbase_o3_abi_guard:\n'
-                  '    call __dbase_o3_default_vmt_abi\n'
-                  '    ret\n\n' + output[first_data.start():])
-    return output, removed_instructions
+    newline = '\r\n' if '\r\n' in assembly else '\n'
+    first_text = next((i for i, row in enumerate(lines)
+                       if row.strip().casefold() == 'section .text'), None)
+    first_data = next((i for i, row in enumerate(lines)
+                       if row.strip().casefold() == 'section .data'), None)
+    insertions = {}
+    if first_text is not None and first_data is not None and first_text < first_data:
+        insertions[first_text] = (
+            'import __dbase_o3_default_vmt_abi, "libd64_qt5.dll", '
+            '"jit_default_tobject_vmt_abi"' + newline)
+        insertions[first_data] = newline.join((
+            '; Stage 679: O3 runtime ABI import guard',
+            '__dbase_o3_abi_guard:',
+            '    call __dbase_o3_default_vmt_abi',
+            '    ret',
+        )) + newline
+
+    # Keep the original logical locations of all retained rows, including
+    # after the ABI guard insertions. A %line applies to the NEXT row.
+    # Existing directives (if any) retain their filename and increment.
+    _, original_locations = strip_line_directives(assembly, '<generated>')
+    output = []
+    restore = False
+    increment = 1
+    for i, row in enumerate(lines):
+        if i in insertions:
+            output.append(insertions[i])
+            restore = True
+        if not row:
+            restore = True
+            continue
+        directive = _LINE.fullmatch(row.rstrip('\r\n'))
+        if directive:
+            increment = int(directive.group(2) or 1)
+            restore = False  # This directive already resets the next row.
+        elif restore:
+            logical = original_locations.get(i + 1, ('', i + 1))[1]
+            step = f'+{increment}' if increment != 1 else ''
+            output.append(f'%line {logical}{step}' + newline)
+            restore = False
+        output.append(row)
+    return ''.join(output), removed_instructions

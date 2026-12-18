@@ -80,13 +80,23 @@ def test_bridge_missing_asset_skips_worker(monkeypatch, tmp_path):
     assert not bridge.show_preloader_overlay(tmp_path / 'missing.gif', 0, 0)
 
 
-def test_bridge_frozen_app_keeps_original_movie(monkeypatch, tmp_path):
+def test_bridge_frozen_app_starts_private_worker(monkeypatch, tmp_path):
     gif = tmp_path / 'loader.gif'
     gif.write_bytes(b'GIF89a')
+    launched = []
+    def launch(*args, **kwargs):
+        proc = FakeProc(*args, **kwargs)
+        proc.stdout = io.BytesIO(b'READY\r\n')
+        launched.append(proc)
+        return proc
+    monkeypatch.setattr(bridge.subprocess, 'Popen', launch)
     monkeypatch.setattr(bridge.sys, 'frozen', True, raising=False)
     monkeypatch.setattr(bridge, '_process', None)
-    assert not bridge.start_startup_splash(gif)
-    assert bridge._process is None
+    assert bridge.start_startup_splash(gif)
+    assert launched[0].args == [bridge.sys.executable, '--d64-splash-worker', '--gif', str(gif)]
+    assert bridge.show_preloader_overlay(gif, 0, 0)
+    assert len(launched) == 1
+    bridge.close_splash_bridge()
 
 
 def test_launcher_does_not_sleep_while_gif_must_advance():
@@ -108,7 +118,7 @@ def test_dock_loader_displays_independent_overlay_and_cleans_it_up():
     assert 'hide_preloader_overlay()' in code
     assert 'self._loader_movie.start()' in code  # existing fallback
     assert 'self._loader_movie.stop()' in code
-    assert code.index('hide_preloader_overlay()') < code.index('self._loader_movie.stop()')
+    hide = code[code.index('def hideEvent'):]; assert hide.index('hide_preloader_overlay()') < hide.index('self._loader_movie.stop()')
 
 
 def test_child_qt_process_owns_independent_event_loop():

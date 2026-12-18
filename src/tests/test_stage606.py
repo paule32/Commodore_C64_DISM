@@ -36,6 +36,7 @@ class Widget:
         self.style_sheet = ""
         self.clicked = Signal()
         self.currentIndexChanged = Signal()
+        self.currentItemChanged = Signal()
         self.returnPressed = Signal()
         self.textChanged = Signal()
         self.customContextMenuRequested = Signal()
@@ -170,6 +171,9 @@ class FakeMain:
 
     def _project_named_tree_header_stylesheet(self):
         return "tree_header_css"
+
+    def _project_tree_selection_stylesheet(self):
+        return "selection_css"
 
     def _project_named_panel_stylesheet(self):
         return "panel_css"

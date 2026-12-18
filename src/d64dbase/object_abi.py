@@ -110,6 +110,8 @@ def validate_methods(class_name: str, methods: tuple[NativeClassMethod, ...]) ->
         if name in LIFECYCLE:
             expected_kind = LIFECYCLE[name]
             expected_args, expected_result = (), ''
+            if name == '__ini__' and len(item.parameters) == 1:
+                expected_args = item.parameters  # explicit owner constructor, separate from VMT init
         elif name in METHOD_BY_NAME:
             _, expected_kind, expected_args, expected_result = METHOD_BY_NAME[name]
         else:
@@ -451,6 +453,10 @@ class _NativeSourceEmitter:
 def emit_classes(classes, *, target: str, ffi_prototypes=(), filename="<dBase>",
                  optimize_null_comparisons=False):
     """Return (imports, text, data) for class VMTs and native TObject members."""
+    from dbase_project_units import current_project_units, owns_class, owns_shared_helpers
+    project_scope = current_project_units()
+    if project_scope and len(project_scope[0].paths) == 1:
+        project_scope = None
     classes = native_class_definitions(classes)
     if not classes:
         return [], [], []
@@ -465,15 +471,19 @@ def emit_classes(classes, *, target: str, ffi_prototypes=(), filename="<dBase>",
     for cls in present.values():
         validate_methods(cls.name, getattr(cls, 'methods', ()))
 
-    from .derived_class_abi import emit_derived_class, runtime_string_support
+    from .derived_class_abi import emit_derived_class, runtime_string_support, constructor_arg_kind
     custom_codegen = {}
     custom_strings = False
+    helper_ops = set()
     # User class source methods, typed PROPERTY slots and a class-specific
     # VMT initialize/finalize pair are compiled without altering TObject's ABI.
     derived_text, derived_data = [], []
     derived_imports = []
     for cls in present.values():
-        if cls.name.casefold() == 'tobject':
+        if cls.name.casefold() == 'tobject' and not (
+                getattr(cls, 'properties', ()) or any(
+                    m.name.casefold() == '__ini__' and m.parameters
+                    for m in getattr(cls, 'methods', ()))):
             continue
         # Stage 640: a field-less subclass still has its parent's instance
         # fields and must run inherited field initializers/finalizers.  The
@@ -481,7 +491,13 @@ def emit_classes(classes, *, target: str, ffi_prototypes=(), filename="<dBase>",
         # property (e.g. Exception.Message) was accessed.
         from .derived_class_abi import field_layout
         if not (getattr(cls, 'methods', ()) or getattr(cls, 'properties', ())
-                or field_layout(cls.name, present, ptr_size)):
+                or field_layout(cls.name, present, ptr_size)
+                or constructor_arg_kind(present, cls.name) == 'pointer'):
+            continue
+        # For foreign classes the layout is still required for the VMT.
+        # The root also analyses their methods to discover shared string helpers.
+        if project_scope and not owns_class(cls.name) and not owns_shared_helpers():
+            custom_codegen[cls.name.casefold()] = field_layout(cls.name, present, ptr_size)
             continue
         imports_part, text_part, data_part, fields_part, strings_part = emit_derived_class(
             cls, classes=present, target=target,
@@ -490,12 +506,19 @@ def emit_classes(classes, *, target: str, ffi_prototypes=(), filename="<dBase>",
             filename=filename, optimize_null_comparisons=optimize_null_comparisons,
         )
         custom_codegen[cls.name.casefold()] = fields_part
-        derived_imports.extend(imports_part)
-        derived_text.extend(text_part)
-        derived_data.extend(data_part)
-        custom_strings |= strings_part
+        if owns_class(cls.name):
+            derived_imports.extend(imports_part)
+            derived_text.extend(text_part)
+            derived_data.extend(data_part)
+        if owns_shared_helpers():
+            custom_strings |= strings_part
+            if project_scope:
+                helper_ops.update(name for name in ('strlen', 'strcmp', 'substring')
+                                  if f'    call __dbase_cls_{name}' in text_part)
     if custom_strings:
-        string_imports, string_code, string_data = runtime_string_support(is64)
+        native_ops = helper_ops if project_scope else {name for name in ('strlen', 'strcmp', 'substring')
+                      if f'    call __dbase_cls_{name}' in derived_text}
+        string_imports, string_code, string_data = runtime_string_support(is64, native_ops)
         derived_imports.extend(string_imports)
         derived_text.extend(string_code)
         derived_data.extend(string_data)
@@ -527,15 +550,17 @@ def emit_classes(classes, *, target: str, ffi_prototypes=(), filename="<dBase>",
     declared = {item.name.casefold(): item for item in getattr(tobj, 'methods', ())}
     declared_ffi = {p.name.casefold(): p for p in (
         ffi_prototypes.values() if isinstance(ffi_prototypes, dict) else ffi_prototypes)}
-    for name in ('__ini__', '__del__'):
+    for name in (('__ini__', '__del__') if owns_class('TObject') else ()):
         method = declared.get(name)
+        if 'tobject' in custom_codegen and method is not None:
+            continue  # emitted with the field-aware native lifecycle backend
         if method and method.body:
             text.extend(_NativeSourceEmitter(method, target=target, prototypes=declared_ffi,
                                             filename=filename,
                                             optimize_null_comparisons=optimize_null_comparisons).compile())
         else:
             text += [f'{method_label("TObject", name)}:', '    ret']
-    for name, kind, args, result_type in METHODS:
+    for name, kind, args, result_type in (METHODS if owns_class('TObject') else ()):
         key = name.casefold()
         method = declared.get(key)
         if method and method.body:
@@ -583,7 +608,7 @@ def emit_classes(classes, *, target: str, ffi_prototypes=(), filename="<dBase>",
     # runtime to interpret the last header word as a method-table pointer.
     base_methods = (method_label('TObject', '__del__'),) + tuple(
         method_label('TObject', method_name) for method_name, _, _, _ in METHODS)
-    method_tables = {base_methods: '__dbase_class_object'}
+    method_tables = {base_methods: '__dbase725_table_0' if project_scope else '__dbase_class_object'}
     # Stage 681: the shipped System.Objects.prg contains explicit method
     # bodies which are equivalent to the DLL's native default methods. O3 may
     # share those too, but never silently discard a real user override.
@@ -597,8 +622,12 @@ def emit_classes(classes, *, target: str, ffi_prototypes=(), filename="<dBase>",
     o3_marker = ('; Stage 679: TObject custom virtual methods; no DLL fallback'
                  if native_tobject_overrides else
                  '; Stage 679: TObject builtin virtual methods; DLL fallback safe')
-    data.extend([o3_marker, '; Stage 670: shared VMT method tables', '__dbase_class_object:'])
-    data.extend(f'    {ptr} {name}' for name in base_methods)
+    project_o3 = bool(project_scope and project_scope[0].level == 'O3')
+    if not project_scope:
+        data.extend([o3_marker, '; Stage 670: shared VMT method tables', '__dbase_class_object:'])
+        data.extend(f'    {ptr} {name}' for name in base_methods)
+    elif owns_class('TObject') and not (project_o3 and not native_tobject_overrides):
+        data.extend(['__dbase725_table_0:', *(f'    {ptr} {name}' for name in base_methods)])
 
     resolved = {}
     def virtual_methods(name, active=frozenset()):
@@ -634,7 +663,7 @@ def emit_classes(classes, *, target: str, ffi_prototypes=(), filename="<dBase>",
         classname_label = label + '_name'
         # Factory is explicit so callers can request a valid JitVmt pointer.
         factory = method_label(name, 'create')
-        if name.casefold() not in custom_codegen:
+        if owns_class(name) and name.casefold() not in custom_codegen:
             text.extend([f'global {factory}', f'{factory}:'])
             text.extend(call('jit_object_instance_new', label))
             text.append('    ret')
@@ -643,16 +672,27 @@ def emit_classes(classes, *, target: str, ffi_prototypes=(), filename="<dBase>",
         has_custom = name.casefold() in custom_codegen
         signature = virtual_methods(name)
         shared = method_tables.get(signature)
-        if shared is None:
-            shared = f'__dbase_class_methods_{len(method_tables)}'
+        flags = JIT_VMT_SHARED_METHOD_FLAG
+        if project_o3 and parent.casefold() in present and signature[1:] == virtual_methods(parent)[1:]:
+            # Stage 719 ABI: direct destructor, all other slots inherited.
+            shared = signature[0]
+            flags = 0xC0000000
+        elif project_o3 and signature == base_methods and not native_tobject_overrides:
+            shared = '0'
+        elif shared is None:
+            shared = (f'__dbase725_table_{len(method_tables)}' if project_scope else
+                      f'__dbase_class_methods_{len(method_tables)}')
             method_tables[signature] = shared
-            data.append(f'{shared}:')
-            data.extend(f'    {ptr} {member}' for member in signature)
-        if size >= JIT_VMT_SHARED_METHOD_FLAG:
+            if owns_class(name):
+                data.append(f'{shared}:')
+                data.extend(f'    {ptr} {member}' for member in signature)
+        if not owns_class(name):
+            continue
+        if size >= 0x40000000:  # Stage 719 reserves the second high bit
             raise ValueError(f'dBASE-Klasse {name}: Instanzgroesse zu gross fuer kompakte VMT.')
         data += [f'global {label}', f'{label}:',
                  f'    {ptr} {parent_label}', f'    {ptr} {classname_label}',
-                 f'    {ptr} 0x{(size | JIT_VMT_SHARED_METHOD_FLAG):08X}',
+                 f'    {ptr} 0x{(size | flags):08X}',
                  f'    {ptr} {method_label(name, "fields_init") if has_custom else method_label("TObject", "__ini__")}',
                  f'    {ptr} {method_label(name, "fields_done") if has_custom else 0}',
                  f'    {ptr} {shared}']
@@ -668,7 +708,13 @@ def emit_classes(classes, *, target: str, ffi_prototypes=(), filename="<dBase>",
             used.add(name)
     imports = [f'import __dbase_obj_{name}, "libd64_qt5.dll", "{name}"'
                for name in RUNTIME_EXPORTS if name in used] + derived_imports
-    return imports, text, data
+    if project_scope:
+        imports += [f'import __dbase_cls_api_{name}, "kernel32.dll", "{name}"'
+                    for name in ('lstrlenA', 'lstrcpyA', 'lstrcatA', 'LocalAlloc', 'LocalFree')]
+        if project_o3 and owns_shared_helpers():
+            imports += ['import __dbase_o3_inherited_vmt_abi, "libd64_qt5.dll", "jit_vmt_inherit_abi"']
+            text += ['__dbase725_vmt_guard:', '    call __dbase_o3_inherited_vmt_abi', '    ret']
+    return (list(dict.fromkeys(imports)) if project_scope else imports), text, data
 
 
 def inject_class_assembly(assembly: str, classes, *, target: str, ffi_prototypes=(), filename="<dBase>") -> str:

@@ -24,6 +24,9 @@ HEADERS += d64_turbo_editor.hpp \
            d64_debug_title_surface.hpp \
            d64_debug_navy_scrollbar.hpp \
            d64qt5_bridge.h \
+           d64_stage715_runtime.h \
+           d64_stage715_runtime_impl.h \
+           d64_vmt_abi_export_impl.h \
            d64_workstation.h \
            d64_dbase_runtime.hpp \
            d64_dbase_case_tables.inc \
@@ -52,11 +55,19 @@ win32 {
         QT5_NATIVE_ARCHIVE = ../runtime/win32/libd64_qt5_native.a
         QT5_NATIVE_BUILD = ../runtime/build.qt5_embedded.win32.sh
         qt5_native_runtime.target = $$QT5_NATIVE_ARCHIVE
-        qt5_native_runtime.commands = bash $$QT5_NATIVE_BUILD
+        # Stage 724: in-source make runs in d64qt5 (like the archive path).
+        # MSYS /T/... is NOT a native Windows absolute path for python.
+        # Keep both recipes relative; the Python script resolves its own root.
+        QT5_NATIVE_PREPARE = prepare_native_runtime.py
+        qt5_native_runtime.commands = python -u $$QT5_NATIVE_PREPARE --rebuild
+        # Stage 722: verify the exact archive again immediately before the
+        # link, even when a local batch file or make reuses an older archive.
+        QMAKE_PRE_LINK += python -u $$QT5_NATIVE_PREPARE --ensure
         # Stage 680: changes to the native runtime must invalidate the .a.
         # Without explicit prerequisites, qmake reuses the Stage-678 archive,
         # although the Stage-679 DEF expects jit_default_tobject_vmt_abi.
-        QT5_NATIVE_DEPENDS = d64qt5_bridge.pro $$QT5_NATIVE_BUILD \
+        QT5_NATIVE_DEPENDS = d64qt5_bridge.pro $$QT5_NATIVE_BUILD prepare_native_runtime.py build_native_runtime.py \
+            d64qt5_bridge.def \
             ../runtime/dbase_runtime_merged.cc \
             ../runtime/jitObject.cc \
             ../runtime/args.cc \
@@ -87,7 +98,7 @@ win32 {
     QMAKE_LFLAGS_DLL += "-Wl,--out-implib,$$RUNTIME_IMPLIB"
 }
 
-DISTFILES += generate_runtime_abi.py
+DISTFILES += generate_runtime_abi.py prepare_native_runtime.py build_native_runtime.py
 
 # Stage 488: native Linux .so (Qt5), without Windows import libraries.
 unix:!macx {

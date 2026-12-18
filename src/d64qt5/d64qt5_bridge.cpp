@@ -11645,3 +11645,9 @@ extern "C" D64QT5_API void DBaseQtRuntimeShutdown(void **formatBuffer)
     }
     DBaseQtShutdown();
 }
+
+// Stage 715: shared dynamic output and native exception construction.
+#include "d64_stage715_runtime_impl.h"
+
+// Stage 721: public VMT capability export is owned by the Qt bridge.
+#include "d64_vmt_abi_export_impl.h"

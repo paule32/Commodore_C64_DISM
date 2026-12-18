@@ -3,6 +3,7 @@
 from __future__ import annotations
 import ast
 import copy
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -21,6 +22,9 @@ for node in ast.walk(SOURCE_TREE):
 
 class Qt:
     UserRole = 1000
+    Checked = 2
+    Unchecked = 0
+    ItemIsUserCheckable = 16
 
 
 class QStyle:
@@ -29,6 +33,11 @@ class QStyle:
 
 class QFileInfo:
     def __init__(self, value): self.value = value
+
+
+class FakeFont:
+    def __init__(self, bold=False): self.bold = bold
+    def setBold(self, value): self.bold = bool(value)
 
 
 class FakeTreeItem:
@@ -40,6 +49,15 @@ class FakeTreeItem:
         self._data = {}
         self._tooltip = ''
         self._expanded = False
+        self._flags = 0
+        self._check = Qt.Unchecked
+        self._font = FakeFont()
+    def flags(self): return self._flags
+    def setFlags(self, flags): self._flags = flags
+    def checkState(self, column): return self._check
+    def setCheckState(self, column, state): self._check = state
+    def font(self, column): return FakeFont(self._font.bold)
+    def setFont(self, column, font): self._font = font
     def text(self, column): return self._text
     def setText(self, column, value): self._text = value
     def data(self, column, role): return self._data.get(role)
@@ -84,6 +102,7 @@ class FakeDocument:
         self.raw_editor = FakeEditor()
         self.binary_disassembly_mode = False
         self.is_prolog_document = False
+        self.is_dbase_document = True
         self.is_modified = False
         self.is_build_document = True
         self._dbase_module_needs_save_as = False
@@ -97,6 +116,7 @@ class FakeDocument:
     def source_language(self): return self.language_override
     def invalidate_assembly_result(self, text): pass
     def focus_preferred_editor(self): pass
+    def refresh_project_module_link_buttons(self): pass
 
 
 def extract_class(*names):
@@ -106,7 +126,8 @@ def extract_class(*names):
     mod = ast.Module(body=[node], type_ignores=[])
     ast.fix_missing_locations(mod)
     env = {'Qt': Qt, 'QTreeWidgetItem': FakeTreeItem, 'QStyle': QStyle,
-           'QFileInfo': QFileInfo, 'Path': Path, 'DocumentEditor': FakeDocument,
+           'QFileInfo': QFileInfo, 'Path': Path, 'DocumentEditor': FakeDocument, 'os': os,
+           'QTimer': type('Timer', (), {'singleShot': staticmethod(lambda delay, callback: None)}),
            'QMessageBox': type('Msg', (), {'Save': 0x10, 'Cancel': 0x20,
                                          'Question': 0x30}),
            'PROJECT_NODE_DBASE_FILE': 'dbase_file',
@@ -120,6 +141,9 @@ Logic = extract_class(
     '_activate_unsaved_dbase_module_leaf',
     '_project_named_leaf_key', '_project_named_is_file_leaf',
     '_save_document', '_confirm_pending_dbase_module_before_other_action',
+    '_dbase_module_start_item', '_init_dbase_module_checkbox',
+    '_dbase_module_checkbox_changed', '_dbase_module_item_for_document',
+    '_dbase_module_start_allows_document', '_dbase_program_item_for_document',
 )
 
 
@@ -159,6 +183,8 @@ class FakeHost(Logic):
     def _project_named_schedule_refresh(self): self.refreshed = True
     def set_project_modified(self, value): self.project_modified = value
     def _update_document_tab(self, doc): pass
+    def _update_document_actions(self): pass
+    def _replace_project_marker_file(self, *args, **kwargs): return False
     def _project_activate_document_tab(self, doc): self._current = doc
     def statusBar(self): return self._status
     def log(self, msg): self.logs.append(msg)

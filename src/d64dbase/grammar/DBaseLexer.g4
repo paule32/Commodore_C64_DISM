@@ -42,6 +42,15 @@ IF        : [Ii][Ff];
 ELSEIF    : [Ee][Ll][Ss][Ee][Ii][Ff];
 ELSE      : [Ee][Ll][Ss][Ee];
 ENDIF     : [Ee][Nn][Dd][Ii][Ff];
+DO        : [Dd][Oo];
+WHILE     : [Ww][Hh][Ii][Ll][Ee];
+ENDDO     : [Ee][Nn][Dd][Dd][Oo];
+FOR       : [Ff][Oo][Rr];
+STEP      : [Ss][Tt][Ee][Pp];
+NEXT      : [Nn][Ee][Xx][Tt];
+ENDFOR    : [Ee][Nn][Dd][Ff][Oo][Rr];
+LOOP      : [Ll][Oo][Oo][Pp];
+EXIT      : [Ee][Xx][Ii][Tt];
 WITH      : [Ww][Ii][Tt][Hh];
 ENDWITH   : [Ee][Nn][Dd][Ww][Ii][Tt][Hh];
 NEW       : [Nn][Ee][Ww];
@@ -82,7 +91,7 @@ CONSOLE   : [Cc][Oo][Nn][Ss][Oo][Ll][Ee];
 
 LOGIC_AND : '.' [Aa][Nn][Dd] '.';
 LOGIC_OR  : '.' [Oo][Rr] '.';
-LOGIC_NOT : '.' [Nn][Oo][Tt] '.';
+LOGIC_NOT : '.' [Nn][Oo][Tt] '.' | [Nn][Oo][Tt];
 LOGIC_XOR : '.' [Xx][Oo][Rr] '.';
 
 QUESTION2 : '??';

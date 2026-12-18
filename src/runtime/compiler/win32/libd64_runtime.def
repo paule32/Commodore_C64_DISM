@@ -109,3 +109,16 @@ EXPORTS
     ; Stage 583: Pascal PE32 shared stack-cookie services
     jit_pas_cookie_initialize32 @188
     jit_pas_cookie_failure32 @189
+
+    ; Stage 676: merged dBASE console, char-case and WFM exports
+    DBaseConsoleEnsure @200
+    DBaseConsoleWrite @201
+    DBaseConsoleShutdown @202
+    DBaseConsoleSetTitle @203
+    DBaseCharIsLowerCP1252 @204
+    DBaseCharIsUpperCP1252 @205
+    DBaseCharIsLowerUtf8 @206
+    DBaseCharIsUpperUtf8 @207
+    DBaseStringLengthN @208
+    DBaseWfmClassifyType @209
+    DBaseWfmFormatValue @210

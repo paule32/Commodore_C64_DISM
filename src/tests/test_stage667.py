@@ -157,7 +157,7 @@ def test_assemble_has_no_link_and_link_requires_valid_coff():
     link = body('link_project_dbase_module_document')
     assert 'assembler(' in assembly
     assert 'namespace_module_object(' not in assembly
-    assert 'writer(compiled)' in assembly
+    assert re.search(r'writer\(\s*compiled\b', assembly)
     assert 'link_coff32_inputs' not in assembly
     assert 'link_coff64_inputs' not in assembly
     assert 'module_link_inputs(' in link
@@ -305,6 +305,7 @@ def test_actual_gui_module_assemble_method_produces_coff_only(tmp_path, target, 
     logger=[]
     obj_path=tmp_path/'Unit.o'
     owner=SimpleNamespace(
+        project_windows_dbase_compress_meta={},
         _is_selected_dbase_module_document=lambda doc: True,
         _project_generated_object_path=lambda *args, **kw: obj_path,
         _document_windows_pascal_unit_output_path=lambda doc: tmp_path,

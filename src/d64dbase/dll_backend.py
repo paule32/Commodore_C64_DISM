@@ -24,7 +24,8 @@ def compile_dbase_class_library(
             "dBASE-Klassen-DLLs werden derzeit nur für Windows PE32/PE64 erzeugt.",
             filename=filename,
         )
-    frontend = preprocess_dbase_source(
+    from dbase_project_units import project_frontend
+    frontend = project_frontend(source, filename, target) or preprocess_dbase_source(
         source, filename=filename, target=target, include_paths=include_paths,
     )
     try:
@@ -34,6 +35,8 @@ def compile_dbase_class_library(
         )
     except DBaseCompilerError as exc:
         raise remap_dbase_source_error(exc, frontend.source_locations) from None
+    from dbase_project_units import merge_project_declarations, owns_class
+    statements, frontend = merge_project_declarations(statements, frontend)
     classes = tuple(item for item in statements if isinstance(item, DBaseClassDefinition))
     unsupported = tuple(item for item in statements if not isinstance(item, DBaseClassDefinition))
     native_classes = native_class_definitions(classes)
@@ -87,6 +90,8 @@ def compile_dbase_class_library(
     export_specs = []
     vmt_getters = []
     for cls in native_classes:
+        if not owns_class(cls.name):
+            continue
         # The PE64 COFF linker exports only .text symbols, not raw .data
         # addresses. Expose an ABI-safe pointer-returning getter instead.
         getter = method_label(cls.name, 'vmt')
@@ -101,7 +106,7 @@ def compile_dbase_class_library(
     # Native child members are ABI-callable symbols. Private fields do not
     # receive a publicly exported getter; their access is class-local.
     for cls in native_classes:
-        if cls.name.casefold() == 'tobject':
+        if cls.name.casefold() == 'tobject' or not owns_class(cls.name):
             continue
         for method in getattr(cls, 'methods', ()):
             symbol = method_label(cls.name, method.name)
@@ -113,10 +118,10 @@ def compile_dbase_class_library(
                 setter = method_label(cls.name, 'set_' + prop.name)
                 export_specs.append((setter, setter))
     # TObject methods are emitted even for a derived-only native class.
-    for lifecycle in ('__ini__', '__del__'):
+    for lifecycle in (('__ini__', '__del__') if owns_class('TObject') else ()):
         symbol = method_label('TObject', lifecycle)
         export_specs.append((symbol, symbol))
-    for name, _kind, _args, _ret in METHODS:
+    for name, _kind, _args, _ret in (METHODS if owns_class('TObject') else ()):
         symbol = method_label('TObject', name)
         export_specs.append((symbol, symbol))
     exports = [f'export "{public}", {symbol}' for public, symbol in dict(export_specs).items()]

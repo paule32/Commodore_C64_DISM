@@ -123,6 +123,18 @@ def optimize_dbase_size_assembly(assembly: str, *, level: str = 'O0') -> DBaseSi
         if level == 'O3':
             from dbase_vmt_optimizer import compact_dbase_tobject_method_tables
             optimized, removed = compact_dbase_tobject_method_tables(optimized)
+            from dbase_inheritance_optimizer import compact_inherited_dispatch
+            optimized, inherited_removed = compact_inherited_dispatch(optimized)
+            removed += inherited_removed
+            from dbase_native_size_optimizer import compact_native_helpers
+            optimized, native_removed = compact_native_helpers(optimized)
+            removed += native_removed
+            from dbase_compact_codegen import compact_generated_code
+            optimized, code_removed = compact_generated_code(optimized)
+            removed += code_removed
+            from dbase_runtime_outliner import externalize_runtime_helpers
+            optimized, dll_removed = externalize_runtime_helpers(optimized)
+            removed += dll_removed
         return DBaseSizeOptimizationResult(
             optimized, level,
             changed + compacted.instructions_saved + extra.instructions_saved + removed)

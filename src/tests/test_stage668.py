@@ -142,21 +142,28 @@ def test_actual_gui_link_handler_profile_assignments(
     write=native['write_coff64_object' if target=='pe64' else 'write_coff32_object']
     src_mod=tmp_path/'App001.prg'
     src_programme=tmp_path/'utility.prg'
+    # Stage 725: real assigned COFF contributors must use the current
+    # project ownership fingerprint (legacy duplicate objects are rejected).
+    from test_stage725 import build
+    from dbase_project_units import build_project_units
+    from dbase_project_exceptions import build_project_registry
     if kind=='program':
         source='? "EXE module"\n'
-        module_asm=compile_dbase_to_assembly(source,target=target).assembly
-        programme_asm=strip_program_entry_assembly(
-            compile_dbase_to_assembly('? "Code"\n',target=target).assembly)
+        programme_source='CLASS TUtility OF TObject ENDCLASS\n'
     else:
         source=OBJECTS.read_text(encoding='utf-8')
-        module_asm=compile_dbase_to_assembly(source,target=target,source_kind='library').assembly
-        programme_asm=strip_dbase_library_entry_assembly(module_asm)
+        programme_source='CLASS TUtility OF TObject ENDCLASS\n'
     src_mod.write_text(source)
-    src_programme.write_text(source)
-    mod_o=src_mod.with_suffix('.o');mod_o.write_bytes(write(asm(module_asm)))
+    src_programme.write_text(programme_source)
+    sources=[(src_mod,source)] + ([(src_programme,programme_source)] if include_programme else [])
+    _,_,payload,_,plan=build(native,sources,target,'O0',library=kind=='library')
+    mod_o=src_mod.with_suffix('.o');mod_o.write_bytes(payload[0])
     prog_o=src_programme.with_suffix('.o')
-    prog_o.write_bytes(write(namespace_module_object(
-        asm(programme_asm),src_programme,hide_tobject_exports=True)))
+    if include_programme:
+        prog_o.write_bytes(payload[1])
+    else:
+        # Unassigned object must not be added by the link handler.
+        prog_o.write_bytes(b'not an assigned COFF object')
     env={
         'Path':Path,'Qt':SimpleNamespace(UserRole=1000), 're':re,
         'DocumentEditor':object,
@@ -183,6 +190,7 @@ def test_actual_gui_link_handler_profile_assignments(
     monkeypatch.setitem(sys.modules,'turbo_help_settings',fake)
     doc=SimpleNamespace(
         path=src_mod,build_target=target,windows_application_mode='GUI',
+        raw_editor=SimpleNamespace(toPlainText=lambda:source),
         generated_source_kind='library' if kind=='library' else 'program',
         _dbase_module_coff_path=mod_o,
         _dbase_module_coff_target=target,
@@ -195,6 +203,9 @@ def test_actual_gui_link_handler_profile_assignments(
     )
     owner=SimpleNamespace(
         _is_selected_dbase_module_document=lambda doc:True,
+        _dbase_module_start_allows_document=lambda doc, **kw:True,  # legacy fixture: no start checkbox
+        _dbase_project_unit_plan=lambda doc,text:plan,
+        _dbase_project_exception_registry=lambda doc,text:(build_project_registry(sources,target=target),True),
         _document_windows_output_path=lambda doc:out,
         _document_windows_pascal_unit_output_path=lambda doc:tmp_path,
         _project_generated_object_path=lambda path,t,output_directory=None:Path(path).with_suffix('.o'),
@@ -207,6 +218,7 @@ def test_actual_gui_link_handler_profile_assignments(
         project_windows_manifests={'pe32':None,'pe64':None},
         project_windows_compact_enabled={'pe32':False,'pe64':False},
         _sign_windows_output_if_enabled=lambda *a:True,
+        _embed_project_version=lambda *a:None,
         _write_assembled_program=lambda path,bytes_:Path(path).write_bytes(bytes_),
         _prepare_dbase_console_runtime=lambda *a:True,
         project_turbo_help_root=None,project_help_settings=None,
@@ -250,6 +262,7 @@ def test_obj_assembler_for_programme_produces_only_coff(tmp_path):
     )
     obj_path=tmp_path/'functions.o'
     owner=SimpleNamespace(
+        project_windows_dbase_compress_meta={},
         _is_selected_dbase_program_document=lambda doc:True,
         _project_generated_object_path=lambda *a,**kw:obj_path,
         _document_windows_pascal_unit_output_path=lambda doc:tmp_path,

@@ -24,15 +24,17 @@ def namespace_module_object(obj, source_path, *, hide_tobject_exports=False):
     """
     prefix = module_namespace(source_path)
     declared = getattr(obj, 'exports', {}) or {}
+    from dbase_project_units import MARKER, shared_symbol
+    split_project = any(str(name).startswith(MARKER) for name in obj.symbols)
     def retained(public_name, internal):
-        return not (hide_tobject_exports and (
+        return not (hide_tobject_exports and not split_project and (
             str(public_name).casefold().startswith('__dbase_cls_tobject_')
             or str(internal).casefold().startswith('__dbase_cls_tobject_')
         ))
     public = {str(internal).casefold() for public_name, internal in declared.items()
               if retained(public_name, internal)}
     mapping = {
-        name: name if name.casefold() in public and name.casefold() != '_start'
+        name: name if (name.casefold() in public and name.casefold() != '_start') or (split_project and shared_symbol(name))
         else prefix + name
         for name in obj.symbols
     }

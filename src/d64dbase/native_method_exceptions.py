@@ -109,7 +109,12 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
         self._catch_stride = 7 * word
         min_frame = self._catch_base + catch_count * self._catch_stride + 16
         # Keep the Windows x64 stack 16-aligned after RBP prologue.
+        base = min_frame
+        self.locals = {name: (typ, base+(index+1)*word)
+                       for index,(name,(typ,_)) in enumerate(self.locals.items())}
+        min_frame = base + len(self.locals)*word
         self._frame_size = ((min_frame + 15) // 16) * 16 if self.is64 else min_frame
+        self._loop_regions = []
 
     def _is_ancestor(self, ancestor: str, descendant: str) -> bool:
         current = descendant.casefold()
@@ -146,6 +151,28 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
                 return mapping[name.casefold()]
         return None
 
+    def _expr_kind(self, expr):
+        from .compiler import DBaseIdentifierExpression
+        if isinstance(expr, DBaseIdentifierExpression) and hasattr(self, '_catch_bindings'):
+            parts = expr.name.casefold().split('.')
+            if self._bound(parts[0]) is not None:
+                if len(parts)==1: return 'pointer'
+                if parts[1] in ('message','error','classname'): return 'string'
+                if parts[1]=='code': return 'number'
+        return super()._expr_kind(expr)
+
+    def _type_tag(self, expr, line):
+        from .compiler import DBaseIdentifierExpression
+        if isinstance(expr,DBaseIdentifierExpression):
+            parts=expr.name.casefold().split('.')
+            if self._bound(parts[0]) is not None:
+                if len(parts)==1: self.emit('    mov eax, 7')
+                elif parts[1] in ('message','error','classname'): self.emit('    mov eax, 2')
+                elif parts[1]=='code': self.emit('    mov eax, 1')
+                else: self.error('Unbekannte Exception-Property: '+expr.name,line)
+                return
+        return super()._type_tag(expr,line)
+
     def _load(self, name, line):
         # A catch variable denotes the *native* TObject instance.  Its text
         # fields are views, never a clone of the thrown object.
@@ -179,6 +206,11 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
         # declaring CLASS or a superclass, not just TObject/FFI.
         if len(args) != len(method.parameters):
             self.error(f'{method.name} erwartet {len(method.parameters)} Parameter.', line)
+        from .derived_class_abi import method_uses_type_tags
+        tagged = method_uses_type_tags(method)
+        if tagged:
+            self._type_tag(args[0],line)
+            self._push()
         values = [None, *args]
         for value in reversed(values):
             if value is None:
@@ -186,7 +218,7 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
             else:
                 self._emit_expr(value, line)
             self._push()
-        count = len(values)
+        count = len(values) + int(tagged)
         if self.is64:
             if count > 4:
                 self.error('Mehr als drei Methodenparameter sind nicht unterstuetzt.', line)
@@ -227,6 +259,10 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
         super()._emit_super_init(argument, line)
         self._check_exception()
 
+    def _emit_super_del(self, argument, line):
+        super()._emit_super_del(argument, line)
+        self._check_exception()
+
     def _throw(self, text, line):
         value = text.strip()
         new = re.fullmatch(r'(?is)new\s+([A-Za-z_]\w*)\s*\((.*)\)', value)
@@ -235,6 +271,8 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
             key = name.casefold()
             if key not in self.exception_types:
                 self.error(f'{name} ist keine bekannte Exception-Klasse.', line)
+            if key not in self.classes:
+                self.error(f'{name} muss fuer THROW lokal definiert oder eingebunden sein.', line)
             raw_msg = new.group(2).strip() if new else value
             if raw_msg:
                 expression = self._expression(raw_msg, line)
@@ -265,6 +303,8 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
                 reg = 'eax' if kind == 'dword' else self.reg
                 self.emit(f'    mov {reg}, {"dword ptr" if kind == "dword" else self.ptr} {self._slot(clause, src_idx)}')
                 self.emit(f'    mov {"dword ptr" if kind == "dword" else self.ptr} [{target}], {reg}')
+            self.emit('    mov dword ptr [__dbase_exception_message_type], 2',
+                      '    mov dword ptr [__dbase_exception_class_type], 2')
         self.emit(f'    jmp {self._exception_destination()}')
 
     def _save_catch(self, clause):
@@ -338,7 +378,7 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
         if text:
             if self.method.kind != 'function' and self.method.name.casefold() != '__ini__':
                 self.error('PROCEDURE darf keinen Wert zurueckgeben.', line)
-            self._emit_expr(self._expression(text, line), line)
+            self._emit_return_value(text,line)
         elif self.method.kind == 'function':
             self.error('FUNCTION erwartet RETURN <expr>.', line)
         # Preserve the function's value while invoking any FINALLY code.
@@ -371,38 +411,10 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
                       f'    mov {self.reg}, {self.ptr} [ebp-{self._ret_offset}]')
         self.emit(f'    jmp {self.end_label}')
 
-    def _emit_text(self, statement, line):
-        expression = statement.strip()
-        if expression:
-            item = self._expression(expression, line)
-            from .compiler import DBaseLiteralExpression, DBaseIdentifierExpression
-            if isinstance(item, DBaseLiteralExpression) and item.value_type == 'number':
-                self.error('Native CLASS-Ausgabe erwartet einen String, keine Zahl.', line)
-            if isinstance(item, DBaseIdentifierExpression):
-                key = item.name.casefold().split('.')[-1]
-                field = self.fields.get(key)
-                if (field is not None and field[3] == 'number' and
-                    ('.' not in item.name or item.name.casefold().startswith(('self.','this.')))):
-                    self.error('Native CLASS-Ausgabe erwartet einen String-Pointer.', line)
-            self._emit_expr(item, line)
-        else:
-            label = self.label_prefix + f'_string_{len(self.literal_data)}'
-            from .derived_class_abi import _literal_data
-            self.literal_data.extend(_literal_data(label, ''))
-            self.emit('    mov ' + self.reg + ', ' + label)
-        # The C string pointer must survive lstrlenA and any Qt callback.
-        if self.is64:
-            self.emit('    sub rsp, 48', '    mov qword ptr [rsp+40], rax',
-                      '    mov rcx, rax', '    call __dbase_exc_strlenA',
-                      '    mov edx, eax', '    mov rcx, qword ptr [rsp+40]',
-                      '    call DBaseQtAppendDebug', '    add rsp, 48')
-        else:
-            self.emit('    push eax', '    push eax', '    call __dbase_exc_strlenA',
-                      '    add esp, 4', '    pop ecx', '    push eax', '    push ecx',
-                      '    call DBaseQtAppendDebug', '    add esp, 8')
-
     def _compile_line(self, number, raw):
         statement = str(raw).strip()
+        if statement and self._compile_loop_control(number, statement):
+            return
         if not statement:
             return
         words = statement.split(None, 1)
@@ -443,6 +455,8 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
         elif re.fullmatch(r'(?i)super\s*\(\s*\)\s*\.\s*__ini__\s*\((.*)\)\s*', statement):
             match = re.fullmatch(r'(?i)super\s*\(\s*\)\s*\.\s*__ini__\s*\((.*)\)\s*', statement)
             self._emit_super_init(match.group(1), number)
+        elif (match := re.fullmatch(r'(?i)super\s*\(\s*\)\s*\.\s*__del__\s*\((.*)\)\s*', statement)):
+            self._emit_super_del(match.group(1), number)
         elif re.fullmatch(r'(?i)([A-Za-z_]\w*)\.(message|error)\s*=\s*(.+)', statement):
             match = re.fullmatch(r'(?i)([A-Za-z_]\w*)\.(message|error)\s*=\s*(.+)', statement)
             clause = self._bound(match.group(1))
@@ -484,13 +498,23 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
                 self.error('Klassenmember: Aufruf, Zuweisung, RETURN oder TRY erwartet.', number)
             self._call(expression.name, expression.arguments, number)
 
+    def _loop_scope(self):
+        return tuple(self._loop_regions)
+
     def _compile_sequence(self, sequence):
         depth = len(self.condition_stack)
+        loop_depth = len(self.loops)
         for item in sequence:
             if isinstance(item, _Try):
-                self._compile_try(item)
+                self._loop_regions.append(object())
+                try:
+                    self._compile_try(item)
+                finally:
+                    self._loop_regions.pop()
             else:
                 self._compile_line(*item)
+        if len(self.loops) != loop_depth:
+            self.error('Schleife reicht ueber eine TRY-Grenze oder Abschluss fehlt.')
         if len(self.condition_stack) != depth:
             self.error('ENDIF fehlt oder IF reicht ueber eine TRY-Grenze hinweg.')
 
@@ -502,10 +526,14 @@ class NativeExceptionMethodEmitter(DerivedMethodEmitter):
                       '    mov qword ptr [rbp-16], rdx')
         else:
             self.emit('    push ebp', '    mov ebp, esp', f'    sub esp, {self._frame_size}')
+        if self.is64 and self.tagged_argument:
+            self.emit('    mov dword ptr [rbp+32], r8d')
+        self._initialize_locals()
         self._compile_sequence(self.nodes)
         if self.stack_words:
             self.error('Stackbilanz der Klassenmethode ist nicht ausgeglichen.')
-        self.emit(f'{self.end_label}:',
-                  '    mov rsp, rbp' if self.is64 else '    mov esp, ebp',
+        self.emit(f'{self.end_label}:')
+        self._cleanup_locals()
+        self.emit('    mov rsp, rbp' if self.is64 else '    mov esp, ebp',
                   '    pop rbp' if self.is64 else '    pop ebp', '    ret')
         return self.lines, self.literal_data, self.concat_needed

@@ -57,9 +57,10 @@ def test_no_redundant_table_and_o1_o2_inheritance(target, ptr, bytes_saved):
     assert opt3.count('call DBaseQtBindOutputState') == opt2.count('call DBaseQtBindOutputState')
     assert 'call __dbase_obj_jit_get_virtual_object' in opt3
     assert 'call __dbase_obj_jit_object_free' not in opt3
-    assert opt3.count('; O3: TObject Standardtabelle') == 10
+    assert opt3.count('; O3: TObject Standardtabelle') == 1
+    assert opt3.count('; O3: unreferenzierte TObject Standardmethode') == 1
     assert optimize_dbase_size_assembly(opt3, level='O3').assembly == opt3
-    assert len(opt3.splitlines()) >= len(opt2.splitlines())
+    assert len(opt3.splitlines()) < len(opt2.splitlines())
     assert 'call __dbase_o3_default_vmt_abi' in opt3
     # O0 and O1 remain unaffected by Stage-679 post-pass.
     assert optimize_dbase_size_assembly(raw, level='O0').assembly == raw

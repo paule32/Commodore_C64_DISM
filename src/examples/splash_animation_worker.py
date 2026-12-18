@@ -31,7 +31,7 @@ def _startup_pixmap():
     return module._make_c64_splash(module._load_splash_font())
 
 
-def main(argv=None):
+def main(argv=None, startup_pixmap=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--gif', required=True)
     opts = parser.parse_args(argv)
@@ -88,7 +88,7 @@ def main(argv=None):
         nonlocal splash, splash_loader
         if splash is None:
             splash = QSplashScreen(
-                _startup_pixmap(), Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint)
+                (startup_pixmap or _startup_pixmap)(), Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint)
             splash.setObjectName('c64_startup_splash')
             splash_loader = QLabel(splash)
             splash_loader.setObjectName('c64_startup_loader')
@@ -136,6 +136,12 @@ def main(argv=None):
                 if splash is None or not splash.isVisible():
                     movie.stop()
 
+    # Restart finite-loop GIFs only while a loader is visible.
+    def restart_if_visible():
+        if overlay.isVisible() or (splash is not None and splash.isVisible()):
+            movie.start()
+
+    movie.finished.connect(restart_if_visible)
     timer = QTimer()
     timer.timeout.connect(poll)
     timer.start(25)

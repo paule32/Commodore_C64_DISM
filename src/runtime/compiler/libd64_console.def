@@ -1,3 +1,4 @@
+; Legacy reference only: Stage 675 merges these names into d64qt5_bridge.def.
 LIBRARY "libd64_console.dll"
 EXPORTS
     d64_console_init

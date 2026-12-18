@@ -22,6 +22,7 @@ classMemberDefinition
 topLevelItem
     : statement
     | ifStatement
+    | loopStatement
     | tryStatement
     | throwStatement
     | menuObjectStatement
@@ -60,6 +61,8 @@ routineBodyItem
     : statement NEWLINE+
     | returnStatement NEWLINE+
     | ifStatement NEWLINE*
+    | loopStatement NEWLINE*
+    | (LOOP | EXIT) NEWLINE+
     | tryStatement NEWLINE*
     | throwStatement NEWLINE*
     ;
@@ -76,8 +79,18 @@ ifBodyItem
     : statement NEWLINE+
     | returnStatement NEWLINE+
     | ifStatement NEWLINE*
+    | loopStatement NEWLINE*
+    | (LOOP | EXIT) NEWLINE+
     | tryStatement NEWLINE*
     | throwStatement NEWLINE*
+    ;
+
+// Lexical placement of LOOP/EXIT and matching NEXT identifier are
+// validated by the productive Python frontend.
+loopStatement
+    : DO WHILE condition NEWLINE+ routineBodyItem* ENDDO
+    | FOR IDENTIFIER EQUAL expression TO expression (STEP expression)? NEWLINE+
+      routineBodyItem* (NEXT | ENDFOR) IDENTIFIER?
     ;
 
 tryStatement

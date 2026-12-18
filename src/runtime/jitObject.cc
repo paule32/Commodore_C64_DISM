@@ -165,13 +165,27 @@ static_assert(sizeof(g_d64_default_tobject_methods) / sizeof(void *) ==
 // Imported by O3-generated code as a link-time loader compatibility guard.
 // Stage-678 DLLs do not export it and must not run O3 null-table VMTs.
 uint32_t JIT_CDECL jit_default_tobject_vmt_abi(void) { return 1u; }
+// Stage 721: the Qt5 bridge owns the public export. A real reference
+// to this private core entry point prevents a stale archive from linking.
+#ifdef D64_QT5_EMBEDDED
+uint32_t JIT_CDECL d64_native_vmt_inherit_abi(void) { return 1u; }
+#else
+uint32_t JIT_CDECL jit_vmt_inherit_abi(void) { return 1u; }
+#endif
+
+static bool jit_inherited_methods(const JitVmt *vmt)
+{
+    const uint32_t flags = JIT_VMT_SHARED_METHOD_FLAG | JIT_VMT_INHERITED_METHOD_FLAG;
+    return (vmt->instance_size & flags) == flags;
+}
 
 // Stage 670: preserve the existing JitVmt struct and accept both the
 // legacy inline vtable and the shared compact representation.  The compiler
 // emits a relocation to the shared method array in the destroy header slot.
 static uint32_t jit_instance_bytes(const JitVmt *vmt)
 {
-    return vmt->instance_size & JIT_VMT_INSTANCE_SIZE_MASK;
+    return vmt->instance_size & (jit_inherited_methods(vmt) ?
+        JIT_VMT_INSTANCE_SIZE_MASK : 0x7fffffffu);
 }
 
 static void **jit_compact_method_table(const JitVmt *vmt)
@@ -344,7 +358,8 @@ jit_object_free(void *instance)
      * the memory. Memory is released exactly once below.
      */
     JitDestroyProc destroy = vmt->destroy;
-    if (vmt->instance_size & JIT_VMT_SHARED_METHOD_FLAG) {
+    if ((vmt->instance_size & JIT_VMT_SHARED_METHOD_FLAG) &&
+        !jit_inherited_methods(vmt)) {
         void **table = jit_compact_method_table(vmt);
         if (!table) {
             jit_set_error(JIT_OBJECT_ERROR_INVALID_VMT,
@@ -482,6 +497,26 @@ jit_get_virtual_vmt(
     if (!jit_valid_vmt(vmt))
         return nullptr;
 
+    // Stage 719: follow only the method inheritance chain.  The original
+    // Self argument and its VMT identity are unchanged by this lookup.
+    if (jit_inherited_methods(vmt)) {
+        if (slot_index >= JIT_VMT_BASE_METHOD_COUNT) {
+            jit_set_error(JIT_OBJECT_ERROR_INVALID_VIRTUAL_SLOT,
+                          "Virtual slot is outside inherited VMT method table");
+            return nullptr;
+        }
+        // Defensive bound for malformed cyclic external VMTs.
+        unsigned depth = 0;
+        do {
+            if (++depth > 4096 || !vmt->parent) {
+                jit_set_error(JIT_OBJECT_ERROR_INVALID_VMT,
+                              "Invalid inherited VMT parent chain");
+                return nullptr;
+            }
+            vmt = vmt->parent;
+            if (!jit_valid_vmt(vmt)) return nullptr;
+        } while (jit_inherited_methods(vmt));
+    }
     if (vmt->instance_size & JIT_VMT_SHARED_METHOD_FLAG) {
         if (slot_index >= JIT_VMT_BASE_METHOD_COUNT) {
             jit_set_error(JIT_OBJECT_ERROR_INVALID_VIRTUAL_SLOT,

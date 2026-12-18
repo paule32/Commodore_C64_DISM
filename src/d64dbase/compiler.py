@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, localcontext
 from datetime import datetime, date
 from pathlib import Path
@@ -300,6 +300,24 @@ class DBaseIfStatement:
 
 
 @dataclass(frozen=True)
+class DBaseLoopStatement(DBaseIfStatement):
+    # A single branch describes the body and test; reuse lexical visitors.
+    increment: tuple = ()
+
+
+@dataclass(frozen=True)
+class DBaseLoopControl:
+    kind: str
+    line: int
+    column: int
+
+
+class _DBaseLoopSignal(Exception):
+    def __init__(self, kind):
+        self.kind = kind
+
+
+@dataclass(frozen=True)
 class DBaseCatchClause:
     """A typed, lexically scoped dBL exception handler."""
     class_name: str
@@ -391,6 +409,7 @@ class DBaseNativeMethodStatement:
 class DBaseValue:
     kind: str
     value: object
+    is_null: bool = False
 
 
 @dataclass(frozen=True)
@@ -410,6 +429,12 @@ class _DBaseExpressionInfo:
     constant_value: Optional[DBaseValue]
     dynamic: bool
     variable_label: str = ""
+    # Stage 703: a native field is a typed runtime getter, not a PRG slot.
+    native_field: Optional[Tuple["DBaseObjectPath", str, str]] = None
+    query_object: Optional["DBaseObjectPath"] = None
+    query_letter: str = ""
+    query_operand: Optional["DBaseExpression"] = None
+    query_target: str = ""
 
 
 @dataclass
@@ -1800,13 +1825,31 @@ _TYPE_STRING = 2
 _TYPE_CHAR = 3
 _TYPE_LOGICAL = 4
 _TYPE_DATE = 5
+_TYPE_NULL = 6
+_TYPE_OBJECT = 7
+_TYPE_ARRAY = 8
+_TYPE_MEMO = 9
 _STRING_KINDS = {"string", "char"}
 
 # Stage 464: dBASE type information returned by TYPE()/VARTYPE().
 # The PRG value slots store 1=number, 2=string, 3=char.
 def _dbase_type_letter(kind: str) -> str:
     return {"number": "N", "string": "C", "char": "C", "logical": "L",
-            "date": "D", "memo": "M", "object": "O"}.get(str(kind).casefold(), "U")
+            "date": "D", "memo": "M", "object": "O", "array": "A", "null": "X"}.get(str(kind).casefold(), "U")
+
+
+_TYPE_PREDICATES = {"isstring": "C", "isnumeric": "N", "islogical": "L",
+                    "isobject": "O", "isnull": "X", "isarray": "A", "isdate": "D"}
+_TYPE_QUERIES = frozenset({"type", "vartype", "isinstance", *_TYPE_PREDICATES})
+_TYPE_LETTERS = {1:"N", 2:"C", 3:"C", 4:"L", 5:"D", 6:"X", 7:"O", 8:"A", 9:"M"}
+
+
+def _is_null_literal(expr):
+    return isinstance(expr, DBaseLiteralExpression) and expr.text.casefold() == "null"
+
+
+def _value_type_letter(value):
+    return "X" if value.is_null else _dbase_type_letter(value.kind)
 
 
 def _dbase_date_iso(raw: str, *, filename: str, line: int, column: int) -> str:
@@ -2541,7 +2584,7 @@ class _DBaseExpressionParser:
         return self._parse_logical_chain(self.parse_logical_not, "LOGIC_AND")
 
     def parse_logical_not(self) -> DBaseExpression:
-        if self.current.kind == "LOGIC_NOT":
+        if self.current.kind == "LOGIC_NOT" or (self.current.kind == "IDENT" and self.current.text.casefold() == "not"):
             token = self.current
             self.index += 1
             return DBaseUnaryExpression(line=token.line, column=token.column,
@@ -2756,6 +2799,7 @@ _REMOVED_ROUTINE_END_KEYWORDS = {
 }
 _IF_STOP_KEYWORDS = {"elseif", "else", "endif"}
 _EXCEPTION_STOP_KEYWORDS = {"catch", "finally", "endtry", "end"}
+_LOOP_STOP_KEYWORDS = {"enddo", "next", "endfor"}
 
 _COMPARISON_TOKEN_KINDS = {
     "LT", "LE", "EQUAL", "EQEQ", "GT", "GE", "NEANGLE", "NEHASH", "NEBANG"
@@ -2798,6 +2842,26 @@ def _expression_from_token_slice(
     expression = parser.parse_expression()
     parser._expect_eof()
     return expression
+
+
+def _parse_for_header(tokens, filename):
+    first = tokens[0]
+    def fail():
+        raise DBaseCompilerError("FOR erwartet Name = Start TO Ende [STEP Schritt].", first.line, first.column, filename)
+    if len(tokens) < 6 or tokens[1].kind != "IDENT" or tokens[2].kind != "EQUAL":
+        fail()
+    depth = 0
+    to = step = None
+    for i, token in enumerate(tokens[3:-1], 3):
+        if token.kind == "LPAREN": depth += 1
+        elif token.kind == "RPAREN": depth -= 1
+        elif depth == 0 and token.kind == "IDENT":
+            if str(token.value).casefold() == "to" and to is None: to = i
+            elif str(token.value).casefold() == "step" and to is not None and step is None: step = i
+    if to is None: fail()
+    def expr(part):
+        return _expression_from_token_slice(tuple(part), filename=filename, fallback=first)
+    return str(tokens[1].value), expr(tokens[3:to]), expr(tokens[to+1:step or -1]), (expr(tokens[step+1:-1]) if step is not None else DBaseLiteralExpression(first.line, first.column, "number", Decimal(1), "1"))
 
 
 def _parse_dbase_condition(
@@ -2860,9 +2924,15 @@ def parse_dbase_statements(
             filename=filename,
         )
 
+    loop_depth = 0
+
     def parse_simple(tokens: Tuple[DBaseToken, ...]) -> object:
         parser = _DBaseExpressionParser(tokens, filename=filename)
         first = parser.current
+        if first.kind == "IDENT" and str(first.value).casefold() in {"loop", "exit"}:
+            if not loop_depth or len(tokens) != 2:
+                raise DBaseCompilerError("LOOP/EXIT nur ohne Argumente innerhalb einer Schleife erlaubt.", first.line, first.column, filename)
+            return DBaseLoopControl(str(first.value).casefold(), first.line, first.column)
         if first.kind == "IDENT" and str(first.value).casefold() == "throw":
             parser.index += 1
             if parser.current.kind == "EOF":
@@ -2909,13 +2979,17 @@ def parse_dbase_statements(
                     column=first.column,
                     filename=filename,
                 )
-            if keyword in _IF_STOP_KEYWORDS | _EXCEPTION_STOP_KEYWORDS:
+            if keyword in _IF_STOP_KEYWORDS | _EXCEPTION_STOP_KEYWORDS | _LOOP_STOP_KEYWORDS:
                 raise DBaseCompilerError(
                     f"Unerwartetes {first.text.upper()} ohne passenden IF-/TRY-Block.",
                     line=first.line,
                     column=first.column,
                     filename=filename,
                 )
+            if keyword in {"do", "for"} and (keyword == "for" or len(tokens)>2 and tokens[1].text.casefold()=="while"):
+                nodes, index = parse_loop(index, routine_kind=routine_kind, routine_name=routine_name, catch_variables=catch_variables)
+                result.extend(nodes)
+                continue
             if keyword == "if":
                 statement, index = parse_if(
                     index, routine_kind=routine_kind, routine_name=routine_name,
@@ -2965,6 +3039,42 @@ def parse_dbase_statements(
             result.append(statement)
             index += 1
         return result, index
+
+    def parse_loop(index, **kwargs):
+        nonlocal loop_depth
+        tokens, keyword = records[index]
+        first = tokens[0]
+        line, col = first.line, first.column
+        initial = []
+        increment = ()
+        if keyword == "do":
+            condition = _expression_from_token_slice(tokens[2:], filename=filename, fallback=first)
+            stops = {"enddo"}
+            name = None
+        else:
+            name, start, limit, step = _parse_for_header(tokens, filename)
+            # Unique compiler temporaries, evaluated once on loop entry.
+            end_name = f"__dbase_for_limit_{line}_{col}"
+            step_name = f"__dbase_for_step_{line}_{col}"
+            def ident(n): return DBaseIdentifierExpression(line, col, n)
+            def cond(a, op, b): return DBaseCondition(line, col, a, op, b)
+            def binary(op, a, b): return DBaseBinaryExpression(line, col, op, a, b)
+            zero = DBaseLiteralExpression(line, col, "number", Decimal(0), "0")
+            initial = [DBaseAssignmentStatement(n, v, line, col) for n,v in ((name,start),(end_name,limit),(step_name,step))]
+            condition = binary(".or.", binary(".and.",cond(ident(step_name),">",zero),cond(ident(name),"<=",ident(end_name))), binary(".and.",cond(ident(step_name),"<",zero),cond(ident(name),">=",ident(end_name))))
+            increment = (DBaseAssignmentStatement(name,binary("+",ident(name),ident(step_name)),line,col),)
+            stops = {"next", "endfor"}
+        loop_depth += 1
+        try:
+            body, at = parse_block(index+1, stop_keywords=frozenset(stops), **kwargs)
+        finally:
+            loop_depth -= 1
+        if at >= len(records) or records[at][1] not in stops:
+            raise DBaseCompilerError("Schleifenabschluss fehlt: ENDDO bzw. NEXT erwartet.", line,col,filename)
+        closing = records[at][0]
+        if len(closing) != 2 and not (name and len(closing)==3 and closing[1].text.casefold()==name.casefold()):
+            raise DBaseCompilerError("Ungueltiger Schleifenabschluss.", closing[0].line,closing[0].column,filename)
+        return [*initial,DBaseLoopStatement((DBaseIfBranch(condition,tuple(body),line,col),),line,col,increment)], at+1
 
     def parse_try(
         index: int,
@@ -3120,7 +3230,7 @@ def parse_dbase_statements(
         first = tokens[0]
         reject_removed_end(tokens, keyword)
 
-        if keyword in _IF_STOP_KEYWORDS | _EXCEPTION_STOP_KEYWORDS:
+        if keyword in _IF_STOP_KEYWORDS | _EXCEPTION_STOP_KEYWORDS | _LOOP_STOP_KEYWORDS:
             raise DBaseCompilerError(
                 f"Unerwartetes {first.text.upper()} ohne passenden IF-/TRY-Block.",
                 line=first.line,
@@ -3128,6 +3238,10 @@ def parse_dbase_statements(
                 filename=filename,
             )
 
+        if keyword in {"do", "for"} and (keyword == "for" or len(tokens)>2 and tokens[1].text.casefold()=="while"):
+            nodes, index = parse_loop(index)
+            statements.extend(nodes)
+            continue
         if keyword == "if":
             statement, index = parse_if(index)
             statements.append(statement)
@@ -3157,13 +3271,17 @@ def parse_dbase_statements(
                         column=body_first.column,
                         filename=filename,
                     )
-                if body_keyword in _IF_STOP_KEYWORDS | _EXCEPTION_STOP_KEYWORDS:
+                if body_keyword in _IF_STOP_KEYWORDS | _EXCEPTION_STOP_KEYWORDS | _LOOP_STOP_KEYWORDS:
                     raise DBaseCompilerError(
                         f"Unerwartetes {body_first.text.upper()} ohne passenden IF-/TRY-Block.",
                         line=body_first.line,
                         column=body_first.column,
                         filename=filename,
                     )
+                if body_keyword in {"do", "for"} and (body_keyword == "for" or len(body_tokens)>2 and body_tokens[1].text.casefold()=="while"):
+                    nodes, index = parse_loop(index, routine_kind=kind, routine_name=name)
+                    body.extend(nodes)
+                    continue
                 if body_keyword == "if":
                     if_statement, index = parse_if(
                         index,
@@ -3386,6 +3504,18 @@ def _dbase_exception_hierarchy(statements: Tuple[object, ...]) -> dict[str, tupl
     for definition in statements:
         if isinstance(definition, DBaseClassDefinition):
             known[definition.name.casefold()] = (definition.name, definition.parent)
+    from dbase_project_exceptions import current_project_exceptions
+    scope = current_project_exceptions()
+    if scope is not None:
+        registry = scope[0].types
+        # All local declarations must agree with the snapshot; native emitters
+        # also invoke this function with a filtered class list.
+        for definition in statements:
+            if isinstance(definition, DBaseClassDefinition):
+                key = definition.name.casefold()
+                if key in registry and definition.parent.casefold() != registry[key][1].casefold():
+                    raise DBaseCompilerError(f"Abweichende Exception-Basisklasse: {definition.name}")
+        return registry
     # Only subclasses of Exception qualify for managed dBL THROW/CATCH.
     valid: dict[str, tuple[str, str, int]] = {}
     for key, (name, parent) in known.items():
@@ -3471,7 +3601,7 @@ class _DBaseProgramAnalyzer:
         if isinstance(expression, DBaseLiteralExpression):
             info = _DBaseExpressionInfo(
                 kind=expression.value_type,
-                constant_value=DBaseValue(expression.value_type, expression.value),
+                constant_value=DBaseValue(expression.value_type, expression.value, _is_null_literal(expression)),
                 dynamic=False,
             )
 
@@ -3492,50 +3622,55 @@ class _DBaseProgramAnalyzer:
             )
 
         elif isinstance(expression, DBaseCallExpression):
-            # Stage 464: TYPE("name") resolves a variable by its NAME;
-            # VARTYPE(value) evaluates the argument itself.  A missing name
-            # yields U instead of a spurious external-function import.
-            if expression.name.casefold() in {"type", "vartype"}:
-                function = expression.name.upper()
-                if len(expression.arguments) != 1:
-                    raise DBaseCompilerError(
-                        f"{function}(...) erwartet genau einen Parameter.",
-                        line=expression.line, column=expression.column,
-                        filename=self.filename)
-                arg = expression.arguments[0]
-                symbol = None
-                const_letter = None
-                if expression.name.casefold() == "type":
-                    name = _dbase_type_query_name(arg)
-                    if name is None:
-                        raise DBaseCompilerError(
-                            'TYPE(...) erwartet einen konstanten Variablennamen, z.B. TYPE("xyz").',
-                            line=arg.line, column=arg.column, filename=self.filename)
-                    symbol = symbols.get(name) or self.all_global_states.get(name)
-                elif (isinstance(arg, DBaseIdentifierExpression) and
-                      arg.name.casefold() not in symbols and
-                      arg.name.casefold() not in self.all_global_states):
-                    const_letter = "U"
-                else:
-                    operand = (None if isinstance(arg, DBaseIdentifierExpression)
-                               and arg.name.casefold() not in symbols
-                               else self.analyze_expression(
-                                   arg, symbols=symbols, expression_info=expression_info,
-                                   call_bindings=call_bindings))
-                    if isinstance(arg, DBaseIdentifierExpression):
-                        symbol = (symbols.get(arg.name.casefold()) or
-                                  self.all_global_states.get(arg.name.casefold()))
+            if expression.name.casefold() in _TYPE_QUERIES:
+                name = expression.name.casefold()
+                args = expression.arguments
+                if len(args) != (2 if name == "isinstance" else 1):
+                    raise DBaseCompilerError(f"{name.upper()} erwartet {'zwei' if name == 'isinstance' else 'einen'} Parameter.", line=expression.line, filename=self.filename)
+                target = ""
+                if name == "isinstance":
+                    target = _dbase_type_query_name(args[1]) or ""
+                    if not target:
+                        raise DBaseCompilerError('ISINSTANCE erwartet einen konstanten Klassennamen.', line=expression.line, filename=self.filename)
+                    if target not in getattr(self, 'native_field_classes', {}) and target not in self.exception_types:
+                        raise DBaseCompilerError('Unbekannte Klasse: '+target, line=expression.line, filename=self.filename)
+                arg = args[0]
+                if name == "type":
+                    varname = _dbase_type_query_name(arg)
+                    if varname is None:
+                        raise DBaseCompilerError('TYPE erwartet einen konstanten Variablennamen.', line=expression.line, filename=self.filename)
+                    arg = DBaseIdentifierExpression(arg.line, arg.column, varname)
+                symbol = (symbols.get(arg.name.casefold()) or self.all_global_states.get(arg.name.casefold())) if isinstance(arg,DBaseIdentifierExpression) else None
+                letter, slot, operand, obj = "", "", None, None
+                if symbol is not None:
+                    if name == 'isinstance' and symbol.value_type != 'object':
+                        letter = 'U'
                     else:
-                        const_letter = _dbase_type_letter(operand.kind)
-                if symbol is None and const_letter is None:
-                    const_letter = "U"
-                info = _DBaseExpressionInfo(
-                    kind="string",
-                    constant_value=(DBaseValue("string", const_letter)
-                                    if const_letter is not None else None),
-                    dynamic=symbol is not None,
-                    variable_label=symbol.label if symbol is not None else "",
-                )
+                        slot = symbol.label
+                    if slot == "__dbase_builtin_loginsession":
+                        letter, slot = "N", ""
+                else:
+                    # The extended analyzer supplies native object aliases/fields.
+                    key = tuple(arg.name.casefold().split('.')) if isinstance(arg,DBaseIdentifierExpression) else ()
+                    object_class = getattr(self, 'object_classes', {}).get(key)
+                    if object_class and object_class.casefold() in getattr(self, 'native_class_names', ()):
+                        obj = _dbase_object_path(arg.name, arg.line, arg.column)
+                    elif isinstance(arg,DBaseIdentifierExpression) and '.' not in arg.name:
+                        letter = "U"
+                    else:
+                        actual = self.analyze_expression(arg, symbols=symbols, expression_info=expression_info, call_bindings=call_bindings)
+                        if actual.constant_value is not None and not actual.dynamic:
+                            letter = _value_type_letter(actual.constant_value)
+                        elif name == 'isinstance' and actual.kind != 'object':
+                            letter = 'U'
+                        else:
+                            operand = arg
+                result_kind = "string" if name in {"type", "vartype"} else "logical"
+                constant = None
+                if letter:
+                    constant = DBaseValue(result_kind, letter if result_kind == "string" else (False if name == "isinstance" else letter == _TYPE_PREDICATES[name]))
+                info = _DBaseExpressionInfo(result_kind, constant, not bool(letter), variable_label=slot,
+                    query_object=obj, query_letter=letter, query_operand=operand, query_target=target)
                 expression_info[expression] = info
                 return info
             # Stage 441: Stringlaenge und drei dynamische Trim-Builtins.
@@ -3976,6 +4111,11 @@ class _DBaseProgramAnalyzer:
             call_bindings=call_bindings,
         )
         key = statement.name.casefold()
+        for owner, types in getattr(self, '_loop_type_guards', ()):
+            if owner is instance and key in types and types[key] != info.kind:
+                raise DBaseCompilerError(
+                    f"Schleifenvariable '{statement.name}' darf ihren Typ nicht wechseln.",
+                    statement.line, statement.column, self.filename)
         old = local_symbols.get(key)
         if old is not None:
             label = old.label
@@ -4133,7 +4273,9 @@ class _DBaseProgramAnalyzer:
         prefix = _dbase_catch_prefix(clause)
         self.storage_slots.extend((prefix + "_message", prefix + "_class", prefix + "_id",
                                    prefix + "_object", prefix + "_code"))
-        additions = {}
+        additions = {clause.variable.casefold(): _DBaseSymbolState(
+            clause.variable, prefix + '_object', 'object', None, True,
+            clause.line, clause.column)}
         for prop, slot in (("message", "message"), ("error", "message"),
                            ("classname", "class"), ("code", "code")):
             name = clause.variable + "." + prop
@@ -4288,7 +4430,11 @@ class _DBaseProgramAnalyzer:
                     statement.finally_body, definition=definition,
                     instance=instance, local_symbols=local_symbols)
                 continue
+            if isinstance(statement, DBaseLoopControl):
+                continue
             if isinstance(statement, DBaseIfStatement):
+                if isinstance(statement, DBaseLoopStatement):
+                    local_symbols.update({k: replace(v, constant_value=None, dynamic=True) for k,v in local_symbols.items()})
                 base = dict(local_symbols)
                 path_states: list[Mapping[str, _DBaseSymbolState]] = []
                 has_else = False
@@ -4304,12 +4450,18 @@ class _DBaseProgramAnalyzer:
                             call_bindings=instance.call_bindings,
                         )
                     branch_locals = dict(base)
-                    self._analyze_routine_sequence(
-                        branch.body,
-                        definition=definition,
-                        instance=instance,
-                        local_symbols=branch_locals,
-                    )
+                    guards = getattr(self, '_loop_type_guards', ())
+                    if isinstance(statement, DBaseLoopStatement):
+                        self._loop_type_guards = guards + ((instance, {k:v.value_type for k,v in base.items()}),)
+                    try:
+                        self._analyze_routine_sequence(
+                            branch.body + (statement.increment if isinstance(statement, DBaseLoopStatement) else ()),
+                            definition=definition,
+                            instance=instance,
+                            local_symbols=branch_locals,
+                        )
+                    finally:
+                        self._loop_type_guards = guards
                     path_states.append(branch_locals)
                 if not has_else:
                     path_states.append(base)
@@ -4563,7 +4715,11 @@ class _DBaseProgramAnalyzer:
                         clause.body, globals_work), globals_work)
                 self._analyze_top_sequence(statement.finally_body, globals_work)
                 continue
+            if isinstance(statement, DBaseLoopControl):
+                continue
             if isinstance(statement, DBaseIfStatement):
+                if isinstance(statement, DBaseLoopStatement):
+                    globals_work.update({k: replace(v, constant_value=None, dynamic=True) for k,v in globals_work.items()})
                 base = dict(globals_work)
                 paths: list[Mapping[str, _DBaseSymbolState]] = []
                 has_else = False
@@ -4578,7 +4734,13 @@ class _DBaseProgramAnalyzer:
                             call_bindings=self.call_bindings,
                         )
                     branch_globals = dict(base)
-                    self._analyze_top_sequence(branch.body, branch_globals)
+                    guards = getattr(self, '_loop_type_guards', ())
+                    if isinstance(statement, DBaseLoopStatement):
+                        self._loop_type_guards = guards + ((None, {k:v.value_type for k,v in base.items()}),)
+                    try:
+                        self._analyze_top_sequence(branch.body + (statement.increment if isinstance(statement, DBaseLoopStatement) else ()), branch_globals)
+                    finally:
+                        self._loop_type_guards = guards
                     paths.append(branch_globals)
                 if not has_else:
                     paths.append(base)
@@ -4695,6 +4857,13 @@ class _DBaseProgramAnalyzer:
             if isinstance(statement, DBaseCallStatement):
                 complete = False
                 continue
+            if isinstance(statement, (DBaseNativeMethodStatement, DBaseNativePropertyStatement)):
+                # Stage 702: native object results use the same output channel
+                # as ordinary ?. Their values are only known at runtime.
+                if statement.print_result:
+                    uses_debug = uses_debug or _effective_output_target(format_target, debug_override) == "debug"
+                    complete = False
+                continue
             if isinstance(statement, DBasePrintStatement):
                 target = _effective_output_target(format_target, debug_override)
                 uses_debug = uses_debug or target == "debug"
@@ -4729,6 +4898,9 @@ class _DBaseProgramAnalyzer:
                     debug_chunks=debug_chunks)
                 complete = complete and inner_complete
                 uses_debug = uses_debug or inner_debug
+                continue
+            if isinstance(statement, (DBaseLoopStatement,DBaseLoopControl)):
+                complete = False
                 continue
             if isinstance(statement, DBaseIfStatement):
                 selected: Optional[DBaseIfBranch] = None
@@ -4827,7 +4999,7 @@ def _evaluate_dbase_expression(
     """Kompatible Konstant-Auswertung fuer Tests und Hilfsfunktionen."""
     env = {str(key).casefold(): value for key, value in (variables or {}).items()}
     if isinstance(expression, DBaseLiteralExpression):
-        return DBaseValue(expression.value_type, expression.value)
+        return DBaseValue(expression.value_type, expression.value, _is_null_literal(expression))
     if isinstance(expression, DBaseIdentifierExpression):
         value = env.get(expression.name.casefold())
         if value is None:
@@ -4839,26 +5011,29 @@ def _evaluate_dbase_expression(
             )
         return value
     if isinstance(expression, DBaseCallExpression):
-        if expression.name.casefold() in {"type", "vartype"}:
-            function = expression.name.upper()
-            if len(expression.arguments) != 1:
-                raise DBaseCompilerError(
-                    f"{function}(...) erwartet genau einen Parameter.",
-                    line=expression.line, column=expression.column, filename=filename)
+        if expression.name.casefold() in _TYPE_QUERIES:
+            name = expression.name.casefold()
+            if len(expression.arguments) != (2 if name == "isinstance" else 1):
+                raise DBaseCompilerError(f"{name.upper()}: falsche Parameterzahl.", line=expression.line, filename=filename)
             arg = expression.arguments[0]
-            if expression.name.casefold() == "type":
-                name = _dbase_type_query_name(arg)
-                if name is None:
-                    raise DBaseCompilerError(
-                        'TYPE(...) erwartet einen Variablennamen als String.',
-                        line=arg.line, column=arg.column, filename=filename)
-                value = env.get(name)
-                return DBaseValue("string", _dbase_type_letter(value.kind) if value else "U")
-            if isinstance(arg, DBaseIdentifierExpression) and arg.name.casefold() not in env:
-                return DBaseValue("string", "U")
-            value = _evaluate_dbase_expression(
-                arg, filename=filename, variables=env, call_resolver=call_resolver)
-            return DBaseValue("string", _dbase_type_letter(value.kind))
+            if name == "type":
+                varname = _dbase_type_query_name(arg)
+                if varname is None:
+                    raise DBaseCompilerError('TYPE erwartet einen Variablennamen.', line=arg.line, filename=filename)
+                value = env.get(varname)
+            elif isinstance(arg, DBaseIdentifierExpression) and arg.name.casefold() not in env:
+                value = None
+            else:
+                value = _evaluate_dbase_expression(arg, filename=filename, variables=env, call_resolver=call_resolver)
+            letter = _value_type_letter(value) if value is not None else "U"
+            if name in {"type", "vartype"}:
+                return DBaseValue("string", letter)
+            if name == "isinstance":
+                # The Python preview does not instantiate native VMT objects.
+                if value is not None and value.kind == "object":
+                    raise DBaseCompilerError('ISINSTANCE: native VMT nur im kompilierten Programm.', line=expression.line, filename=filename)
+                return DBaseValue("logical", False)
+            return DBaseValue("logical", letter == _TYPE_PREDICATES[name])
         if expression.name.casefold() in {"len", "ltrim", "rtrim", "trim"}:
             name = expression.name.casefold()
             if len(expression.arguments) != 1:
@@ -5370,6 +5545,17 @@ class _DBaseEvaluator:
                 finally:
                     self._execute_sequence(statement.finally_body, scope, in_routine=in_routine)
                 continue
+            if isinstance(statement, DBaseLoopControl):
+                raise _DBaseLoopSignal(statement.kind)
+            if isinstance(statement, DBaseLoopStatement):
+                branch = statement.branches[0]
+                while self._eval_condition(branch.condition, scope):
+                    try:
+                        self._execute_sequence(branch.body, scope, in_routine=in_routine)
+                    except _DBaseLoopSignal as signal:
+                        if signal.kind == "exit": break
+                    self._execute_sequence(statement.increment, scope, in_routine=in_routine)
+                continue
             if isinstance(statement, DBaseIfStatement):
                 for branch in statement.branches:
                     if branch.condition is None or self._eval_condition(branch.condition, scope):
@@ -5518,10 +5704,21 @@ class _DBaseCodeGenerator:
     def emit_copy_slot(self, source: str, destination: str) -> None:
         self.emit(f"    mov eax, dword ptr [{source}_type]")
         self.emit(f"    mov dword ptr [{destination}_type], eax")
-        self.emit(f"    mov eax, dword ptr [{source}_num]")
-        self.emit(f"    mov dword ptr [{destination}_num], eax")
-        self.emit(f"    mov eax, dword ptr [{source}_num+4]")
-        self.emit(f"    mov dword ptr [{destination}_num+4], eax")
+        # Stage 725: copy all 64 number bits. The internal COFF assembler
+        # does not reliably preserve symbolic memory addends (slot+4).
+        # PE32 uses a real register-relative displacement, PE64 one MOV.
+        if self.is64:
+            self.emit(f"    mov rax, qword ptr [{source}_num]")
+            self.emit(f"    mov qword ptr [{destination}_num], rax")
+        else:
+            self.emit(f"    mov eax, dword ptr [{source}_num]")
+            self.emit(f"    mov dword ptr [{destination}_num], eax")
+            self.emit("    push edx")
+            self.emit(f"    lea edx, [{source}_num]")
+            self.emit("    mov eax, dword ptr [edx+4]")
+            self.emit(f"    lea edx, [{destination}_num]")
+            self.emit("    mov dword ptr [edx+4], eax")
+            self.emit("    pop edx")
         if self.is64:
             self.emit(f"    mov rax, qword ptr [{source}_ptr]")
             self.emit(f"    mov qword ptr [{destination}_ptr], rax")
@@ -5637,6 +5834,9 @@ class _DBaseCodeGenerator:
             return
 
         if isinstance(expression, DBaseCallExpression):
+            if expression.name.casefold() in {*_TYPE_PREDICATES, "isinstance"}:
+                self.emit_type_predicate(expression)
+                return
             if expression.name.casefold() == "len":
                 if info.constant_value is not None:
                     self.emit(f"    fld qword ptr [{self.double_literal(Decimal(info.constant_value.value))}]")
@@ -5924,6 +6124,17 @@ class _DBaseCodeGenerator:
         self.emit("    inc edx")
         self.emit(f"    jmp {length_loop}")
         self.emit(f"{length_done}:")
+        # MSVCRT _gcvt can return e.g. "14.". The dBASE numeric text
+        # convention has no dangling decimal separator for integers.
+        formatted = self.new_label("number_text_done")
+        cursor = "rcx" if self.is64 else "ecx"
+        self.emit("    test edx, edx")
+        self.emit(f"    jz {formatted}")
+        self.emit(f"    cmp byte ptr [{cursor}-1], 46")
+        self.emit(f"    jne {formatted}")
+        self.emit(f"    mov byte ptr [{cursor}-1], 0")
+        self.emit("    dec edx")
+        self.emit(f"{formatted}:")
 
     def emit_write_number_from_st0(self, target: str) -> None:
         self.emit_format_number_from_st0()
@@ -6076,52 +6287,110 @@ class _DBaseCodeGenerator:
         else:
             self.emit_store_expression_to_slot(expression, destination)
 
-    def emit_type_query_to_slot(self, expression: DBaseCallExpression, destination: str) -> None:
-        """Produce the current type code, not the inferred/static variable type."""
-        info = self.current_expression_info[expression]
-        if not info.variable_label:
-            letter = str(info.constant_value.value) if info.constant_value is not None else "U"
-            self.emit_static_text_to_slot(letter, "string", destination)
-            return
+    def _emit_query_tag(self, info):
+        # EAX = slot tag, and for ISINSTANCE the source slot remains available.
+        if info.query_object is not None:
+            self._load_object_handle(info.query_object)
+            self.emit(f"    test {'rax' if self.is64 else 'eax'}, {'rax' if self.is64 else 'eax'}")
+            null, done = self.new_label('type_null'), self.new_label('type_object_done')
+            self.emit(f'    jz {null}')
+            self.emit(f'    mov eax, {_TYPE_OBJECT}')
+            self.emit(f'    jmp {done}')
+            self.emit(f'{null}:')
+            self.emit(f'    mov eax, {_TYPE_NULL}')
+            self.emit(f'{done}:')
+            return None
         source = info.variable_label
-        n_label, _ = self.text_literal("N")
-        c_label, _ = self.text_literal("C")
-        u_label, _ = self.text_literal("U")
-        done = self.new_label("type_done")
-        numeric = self.new_label("type_number")
-        textual = self.new_label("type_text")
-        self.emit(f"    mov eax, dword ptr [{source}_type]")
-        self.emit(f"    cmp eax, {_TYPE_NUMBER}")
-        self.emit(f"    je {numeric}")
-        self.emit(f"    cmp eax, {_TYPE_STRING}")
-        self.emit(f"    je {textual}")
-        self.emit(f"    cmp eax, {_TYPE_CHAR}")
-        self.emit(f"    je {textual}")
-        logical = self.new_label("type_logical")
-        dated = self.new_label("type_date")
-        l_label, _ = self.text_literal("L")
-        d_label, _ = self.text_literal("D")
-        self.emit(f"    cmp eax, {_TYPE_LOGICAL}")
-        self.emit(f"    je {logical}")
-        self.emit(f"    cmp eax, {_TYPE_DATE}")
-        self.emit(f"    je {dated}")
-        self.emit(f"    mov {'rax' if self.is64 else 'eax'}, {u_label}")
-        self.emit(f"    jmp {done}")
-        self.emit(f"{numeric}:")
-        self.emit(f"    mov {'rax' if self.is64 else 'eax'}, {n_label}")
-        self.emit(f"    jmp {done}")
-        self.emit(f"{textual}:")
-        self.emit(f"    mov {'rax' if self.is64 else 'eax'}, {c_label}")
-        self.emit(f"    jmp {done}")
-        self.emit(f"{logical}:")
-        self.emit(f"    mov {'rax' if self.is64 else 'eax'}, {l_label}")
-        self.emit(f"    jmp {done}")
-        self.emit(f"{dated}:")
-        self.emit(f"    mov {'rax' if self.is64 else 'eax'}, {d_label}")
-        self.emit(f"{done}:")
-        self.emit(f"    mov {'qword' if self.is64 else 'dword'} ptr [{destination}_ptr], {'rax' if self.is64 else 'eax'}")
-        self.emit(f"    mov dword ptr [{destination}_len], 1")
-        self.emit(f"    mov dword ptr [{destination}_type], {_TYPE_STRING}")
+        if info.query_operand is not None:
+            source = self.new_storage_slot('type_operand')
+            self.emit_store_expression_to_slot(info.query_operand, source)
+        if not source:
+            self.emit('    xor eax, eax')
+            return None
+        self.emit(f'    mov eax, dword ptr [{source}_type]')
+        return source
+
+    def emit_type_query_to_slot(self, expression, destination):
+        info = self.current_expression_info[expression]
+        if info.query_letter:
+            self.emit_static_text_to_slot(info.query_letter, 'string', destination)
+            return
+        self._emit_query_tag(info)
+        done = self.new_label('type_done')
+        reg = 'rax' if self.is64 else 'eax'
+        labels = {letter:self.new_label('type_'+letter.lower()) for letter in dict.fromkeys(_TYPE_LETTERS.values())}
+        for tag, letter in _TYPE_LETTERS.items():
+            self.emit(f'    cmp eax, {tag}')
+            self.emit(f'    je {labels[letter]}')
+        self.emit(f'    mov {reg}, {self.text_literal("U")[0]}')
+        self.emit(f'    jmp {done}')
+        for letter, label in labels.items():
+            self.emit(f'{label}:')
+            self.emit(f'    mov {reg}, {self.text_literal(letter)[0]}')
+            self.emit(f'    jmp {done}')
+        self.emit(f'{done}:')
+        self.emit(f"    mov {'qword' if self.is64 else 'dword'} ptr [{destination}_ptr], {reg}")
+        self.emit(f'    mov dword ptr [{destination}_len], 1')
+        self.emit(f'    mov dword ptr [{destination}_type], {_TYPE_STRING}')
+
+    def emit_type_predicate(self, expression):
+        info = self.current_expression_info[expression]
+        name = expression.name.casefold()
+        if info.constant_value is not None:
+            self.emit('    mov eax, '+str(int(bool(info.constant_value.value))))
+        elif name == 'isinstance':
+            from .object_abi import vmt_label
+            reg = 'rax' if self.is64 else 'eax'
+            ptr = 'qword ptr' if self.is64 else 'dword ptr'
+            no, loop, yes, done = (self.new_label('isinstance_'+x) for x in ('no','loop','yes','done'))
+            if info.query_object is not None:
+                self._load_object_handle(info.query_object)
+            else:
+                slot = self._emit_query_tag(info)
+                self.emit(f'    cmp eax, {_TYPE_OBJECT}')
+                self.emit(f'    jne {no}')
+                if slot:
+                    self.emit(f'    mov {reg}, {ptr} [{slot}_ptr]')
+                else:
+                    self.emit('    xor eax, eax')
+            self.emit(f'    test {reg}, {reg}')
+            self.emit(f'    jz {no}')
+            self.emit(f'    mov {reg}, {ptr} [{reg}]')
+            self.emit(f'{loop}:')
+            self.emit(f'    test {reg}, {reg}')
+            self.emit(f'    jz {no}')
+            other = 'rdx' if self.is64 else 'edx'
+            self.emit(f'    mov {other}, {vmt_label(info.query_target)}')
+            self.emit(f'    cmp {reg}, {other}')
+            self.emit(f'    je {yes}')
+            self.emit(f'    mov {reg}, {ptr} [{reg}]')
+            self.emit(f'    jmp {loop}')
+            self.emit(f'{yes}:')
+            self.emit('    mov eax, 1')
+            self.emit(f'    jmp {done}')
+            self.emit(f'{no}:')
+            self.emit('    xor eax, eax')
+            self.emit(f'{done}:')
+        else:
+            self._emit_query_tag(info)
+            tags = [tag for tag, letter in _TYPE_LETTERS.items() if letter == _TYPE_PREDICATES[name]]
+            if len(tags) == 2:
+                yes, done = self.new_label('type_yes'), self.new_label('type_pred_done')
+                self.emit(f'    cmp eax, {tags[0]}')
+                self.emit(f'    je {yes}')
+                self.emit(f'    cmp eax, {tags[1]}')
+                self.emit(f'    je {yes}')
+                self.emit('    xor eax, eax')
+                self.emit(f'    jmp {done}')
+                self.emit(f'{yes}:')
+                self.emit('    mov eax, 1')
+                self.emit(f'{done}:')
+            else:
+                self.emit(f'    cmp eax, {tags[0]}')
+                self.emit('    sete al')
+                self.emit('    movzx eax, al')
+        self.emit('    mov dword ptr [__dbase_temp_number], eax')
+        self.emit('    fild dword ptr [__dbase_temp_number]')
 
     def emit_store_expression_to_slot(self, expression: DBaseExpression, destination: str) -> None:
         info = self.current_expression_info[expression]
@@ -6129,11 +6398,21 @@ class _DBaseCodeGenerator:
                 expression.name.casefold() in {"type", "vartype"}):
             self.emit_type_query_to_slot(expression, destination)
             return
+        if (isinstance(expression, DBaseIdentifierExpression) and info.variable_label
+                and info.variable_label != '__dbase_builtin_loginsession'):
+            self.emit_copy_slot(info.variable_label, destination)
+            return
+        if isinstance(expression,DBaseCallExpression) and expression in self.current_call_bindings:
+            binding = self.current_call_bindings[expression]
+            if binding.kind == 'function' and info.kind == 'number':
+                self.emit_user_call(expression)
+                self.emit_copy_slot(binding.result_label,destination)
+                return
         if info.kind in {"number", "logical"}:
             self.emit_numeric_expression(expression)
             self.emit(f"    fstp qword ptr [{destination}_num]")
             self.emit(f"    mov dword ptr [{destination}_type], "
-                      f"{_TYPE_LOGICAL if info.kind == 'logical' else _TYPE_NUMBER}")
+                      f"{_TYPE_NULL if _is_null_literal(expression) else _TYPE_LOGICAL if info.kind == 'logical' else _TYPE_NUMBER}")
             if info.kind == "logical":
                 # Keep a text view for existing print/output paths.
                 yes, _ = self.text_literal(".T.")
@@ -6144,8 +6423,10 @@ class _DBaseCodeGenerator:
                     self.emit(f"    mov {'rax' if self.is64 else 'eax'}, {yes}")
                     # Update pointer conditionally from numeric slot, without touching its type.
                     end = self.new_label('logical_view')
-                    self.emit(f"    mov eax, dword ptr [{destination}_num]")
-                    self.emit(f"    or eax, dword ptr [{destination}_num+4]")
+                    self.emit(f"    fld qword ptr [{destination}_num]")
+                    self.emit("    fldz")
+                    self.emit("    fucomip st0, st1")
+                    self.emit("    fstp st0")
                     self.emit(f"    mov {'rax' if self.is64 else 'eax'}, {yes}")
                     self.emit(f"    jne {end}")
                     self.emit(f"    mov {'rax' if self.is64 else 'eax'}, {no}")
@@ -6253,6 +6534,11 @@ class _DBaseCodeGenerator:
             return
 
         if isinstance(expression, DBaseCallExpression):
+            if expression.name.casefold() in {*_TYPE_PREDICATES, "isinstance"}:
+                slot = self.new_storage_slot('type_pred_print')
+                self.emit_store_expression_to_slot(expression, slot)
+                self.emit_write_variable_text(slot, target)
+                return
             if expression.name.casefold() in {"type", "vartype"}:
                 slot = self.new_storage_slot("type_print")
                 self.emit_type_query_to_slot(expression, slot)
@@ -6419,6 +6705,23 @@ class _DBaseCodeGenerator:
         debug_override: Optional[bool],
         debug_visible: bool,
     ) -> None:
+        if isinstance(statement, DBaseLoopStatement):
+            begin, advance, end = (self.new_label(x) for x in ("loop_test", "loop_next", "loop_end"))
+            branch = statement.branches[0]
+            self.emit(f"{begin}:")
+            self.emit_condition_jump_false(branch.condition, end)
+            stack = getattr(self, "_dbase_loop_stack", ())
+            self._dbase_loop_stack = stack + ((advance, end, getattr(self, "_loop_try_regions", ())),)
+            opts = dict(routine_end_label=routine_end_label, routine_result_label=routine_result_label, format_target=format_target, debug_override=debug_override, debug_visible=debug_visible)
+            try:
+                self._emit_statement_sequence(branch.body, **opts)
+                self.emit(f"{advance}:")
+                self._emit_statement_sequence(statement.increment, **opts)
+            finally:
+                self._dbase_loop_stack = stack
+            self.emit(f"    jmp {begin}")
+            self.emit(f"{end}:")
+            return
         end_label = self.new_label("if_end")
         for branch in statement.branches:
             next_label = self.new_label("if_next") if branch.condition is not None else ""
@@ -6778,6 +7081,13 @@ class _DBaseCodeGenerator:
         return self._exception_targets[-1] if self._exception_targets else self._exception_fallback
 
     def emit_exception_check(self) -> None:
+        # Stage 725: all assigned sources were scanned before code generation.
+        # Without a managed exception producer, ordinary routine calls cannot
+        # set the project exception status. Do not retain a dead O3 context.
+        from dbase_project_units import current_project_units
+        scope = current_project_units()
+        if scope is not None and not scope[0].needed:
+            return
         destination = self._exception_destination()
         if not destination:
             return
@@ -6885,6 +7195,13 @@ class _DBaseCodeGenerator:
                 self.emit("    mov eax, dword ptr [__dbase_exception_object_ptr]")
                 self.emit(f"    mov dword ptr [{prefix}_object_ptr], eax")
                 self.emit("    mov dword ptr [__dbase_exception_object_ptr], 0")
+            self.emit(f"    mov dword ptr [{prefix}_object_type], {_TYPE_OBJECT}")
+            catch_object_ready = self.new_label('catch_object_type_ready')
+            catch_reg = 'rax' if self.is64 else 'eax'
+            self.emit(f'    test {catch_reg}, {catch_reg}')
+            self.emit(f'    jnz {catch_object_ready}')
+            self.emit(f"    mov dword ptr [{prefix}_object_type], {_TYPE_NULL}")
+            self.emit(f'{catch_object_ready}:')
             self.emit("    mov eax, dword ptr [__dbase_exception_id]")
             self.emit(f"    mov dword ptr [{prefix}_id_num], eax")
             self.emit("    fild dword ptr [__dbase_exception_code]")
@@ -7005,11 +7322,22 @@ class _DBaseCodeGenerator:
             elif isinstance(statement, DBaseThrowStatement):
                 self.emit_throw(statement)
             elif isinstance(statement, DBaseTryStatement):
-                self.emit_try_statement(
-                    statement, routine_end_label=routine_end_label,
-                    routine_result_label=routine_result_label,
-                    format_target=format_target, debug_override=debug_override,
-                    debug_visible=debug_visible)
+                regions = getattr(self, "_loop_try_regions", ())
+                self._loop_try_regions = regions + (object(),)
+                try:
+                    self.emit_try_statement(
+                        statement, routine_end_label=routine_end_label,
+                        routine_result_label=routine_result_label,
+                        format_target=format_target, debug_override=debug_override,
+                        debug_visible=debug_visible)
+                finally:
+                    self._loop_try_regions = regions
+            elif isinstance(statement, DBaseLoopControl):
+                advance,end,region = self._dbase_loop_stack[-1]
+                # Do not silently bypass exception dispatch or FINALLY cleanup.
+                if getattr(self, "_loop_try_regions", ()) != region:
+                    raise DBaseCompilerError("LOOP/EXIT ueber TRY/FINALLY wird noch nicht unterstuetzt.",statement.line,statement.column,self.filename)
+                self.emit(f"    jmp {advance if statement.kind == 'loop' else end}")
             elif isinstance(statement, DBaseIfStatement):
                 self.emit_if_statement(
                     statement,
@@ -7057,7 +7385,11 @@ class _DBaseCodeGenerator:
         self.current_call_bindings = instance.call_bindings
         self.current_instance = instance
         try:
+            from dbase_project_units import foreign_routine_owner
+            foreign = foreign_routine_owner(instance.definition.name)
             self.emit()
+            if foreign:
+                self.emit(f"; __dbase725_routine_begin__ {instance.definition.name}")
             self.emit(f"{instance.label}:")
             end_label = f"{instance.label}_end"
             self._exception_fallback = end_label
@@ -7068,6 +7400,8 @@ class _DBaseCodeGenerator:
             )
             self.emit(f"{end_label}:")
             self.emit("    ret")
+            if foreign:
+                self.emit("; __dbase725_routine_end__")
         finally:
             self.current_expression_info = previous_info
             self.current_call_bindings = previous_calls
@@ -7679,7 +8013,8 @@ def compile_dbase_to_assembly(
     - SET FORMAT TO SCREEN als kompatibler Debug-Ausgabekanal
     - SET DEBUG ON/OFF blendet den DEBUG-Tab ein/aus und routet ?/??
     """
-    frontend = preprocess_dbase_source(
+    from dbase_project_units import project_frontend
+    frontend = project_frontend(source, filename, target) or preprocess_dbase_source(
         source,
         filename=filename,
         target=target,
@@ -7694,6 +8029,8 @@ def compile_dbase_to_assembly(
         filename=filename,
         target=frontend.target,
     )
+    from dbase_project_units import merge_project_declarations
+    statements, frontend = merge_project_declarations(statements, frontend)
     def speech_used(seq):
         return any(isinstance(item, (DBaseSetSpeechStatement, DBaseSayStatement))
                    or isinstance(item, DBaseRoutineDefinition) and speech_used(item.body)
@@ -8293,6 +8630,8 @@ def _dbase_constant_function_value(
                 raise DBaseCompilerError(
                     "_app.menuFile kann TRY/CATCH/THROW nicht statisch auswerten.",
                     line=statement.line, column=statement.column, filename=filename)
+            if isinstance(statement, (DBaseLoopStatement,DBaseLoopControl)):
+                raise DBaseCompilerError("Schleifen in statischer MENU-Auswertung nicht unterstuetzt.",statement.line,statement.column,filename)
             if isinstance(statement, DBaseIfStatement):
                 branch_taken = False
                 for branch in statement.branches:
@@ -8602,7 +8941,7 @@ def _extract_dbase_class_definitions(source: str, *, filename: str):
                     kind, name, param = signature.groups()
                     active = {'kind': kind.casefold(), 'name': name,
                               'parameters': (param,) if param else (), 'line': lineno,
-                              'body': [], 'if_depth': 0, 'try_depth': 0, 'pending': '', 'pending_line': lineno}
+                              'body': [], 'if_depth': 0, 'try_depth': 0, 'loop_depth': 0, 'pending': '', 'pending_line': lineno}
                 elif property_line is not None and (
                     '=' in code or re.match(r'^(?:PUBLIC|PRIVATE|PROPERTY)\b', code, re.I)
                 ):
@@ -8652,6 +8991,12 @@ def _extract_dbase_class_definitions(source: str, *, filename: str):
                         raise DBaseCompilerError("ENDIF ohne IF in Klassenmethode.", line=lineno, column=1, filename=filename)
                 elif keyword == 'else' and active['if_depth'] <= 0:
                     raise DBaseCompilerError("ELSE ohne IF in Klassenmethode.", line=lineno, column=1, filename=filename)
+                elif keyword == 'for' or re.match(r'(?i)^do\s+while\b', pending):
+                    active['loop_depth'] += 1
+                elif keyword in ('enddo','next','endfor'):
+                    active['loop_depth'] -= 1
+                    if active['loop_depth'] < 0:
+                        raise DBaseCompilerError('Schleifenabschluss ohne Schleife.', lineno,1,filename)
                 elif keyword == 'try':
                     active['try_depth'] += 1
                 elif keyword == 'endtry':
@@ -8663,7 +9008,7 @@ def _extract_dbase_class_definitions(source: str, *, filename: str):
                 elif keyword in ('procedure', 'function') and signatures.fullmatch(pending):
                     raise DBaseCompilerError(f"RETURN fehlt in {current['name']}.{active['name']}.", line=lineno, column=1, filename=filename)
                 active['body'].append((line_start, pending))
-                if keyword == 'return' and active['if_depth'] == 0 and active['try_depth'] == 0:
+                if keyword == 'return' and active['if_depth'] == 0 and active['try_depth'] == 0 and active['loop_depth'] == 0:
                     content = tuple(active['body'])
                     type_hint = ''
                     # Backward compatibility: Stage 600 used RETURN PVOID as
@@ -9348,6 +9693,48 @@ class _DBaseProgramAnalyzer(_Stage12ProgramAnalyzer):
         call_bindings: Dict[DBaseCallExpression, _DBaseCallBinding],
         require_value: bool = True,
     ) -> _DBaseExpressionInfo:
+        if (isinstance(expression, DBaseIdentifierExpression) and expression.name.casefold() not in symbols
+                and expression.name.casefold() not in self.all_global_states):
+            key = tuple(expression.name.casefold().split('.'))
+            cls = self.object_classes.get(key, '')
+            if cls.casefold() in self.native_class_names:
+                info = _DBaseExpressionInfo('object', None, True,
+                    query_object=_dbase_object_path(expression.name, expression.line, expression.column))
+                expression_info[expression] = info
+                return info
+        # Stage 703: dotted names inside ordinary expressions must resolve to
+        # the same native public fields as standalone ? object.property.
+        if expression in expression_info:
+            return expression_info[expression]
+        if (isinstance(expression, DBaseIdentifierExpression)
+                and "." in expression.name
+                and expression.name.casefold() not in symbols):
+            object_name, field_name = expression.name.rsplit(".", 1)
+            path = _dbase_object_path(object_name, expression.line, expression.column)
+            class_name = self.object_classes.get(self._object_key(path), "")
+            if class_name.casefold() in self.native_class_names:
+                from .derived_class_abi import field_layout
+                try:
+                    fields = field_layout(class_name, self.native_field_classes, 4)
+                except (ValueError, KeyError) as exc:
+                    raise DBaseCompilerError(str(exc), line=expression.line,
+                        column=expression.column, filename=self.filename) from None
+                entry = next(((prop, owner, kind) for prop, owner, _, kind in fields
+                              if prop.name.casefold() == field_name.casefold()), None)
+                if entry is None:
+                    raise DBaseCompilerError('Unbekannte Klassen-Property: ' + field_name,
+                        line=expression.line, column=expression.column, filename=self.filename)
+                prop, owner, kind = entry
+                if prop.visibility != 'public':
+                    raise DBaseCompilerError('PRIVATE PROPERTY darf nicht von ausserhalb gelesen werden: '
+                        + owner + '.' + prop.name, line=expression.line,
+                        column=expression.column, filename=self.filename)
+                if kind == 'pointer':
+                    kind = 'object'
+                info = _DBaseExpressionInfo(kind, None, True,
+                    native_field=(path, owner, prop.name))
+                expression_info[expression] = info
+                return info
         # RGB(rr,gg,bb) ist ein Compiler-Builtin. Die drei Kanaele muessen in
         # dieser Stufe konstante Ganzzahlen 0..255 (00h..FFh) ergeben. Das
         # Resultat ist ein normaler Stringwert "#RRGGBB" und kann deshalb
@@ -9484,7 +9871,22 @@ class _DBaseProgramAnalyzer(_Stage12ProgramAnalyzer):
                 continue
             if isinstance(statement, DBaseNewObjectStatement):
                 class_name = statement.class_name.upper()
+                from .derived_class_abi import constructor_arg_kind, native_constructor, method_uses_type_tags
+                owner_arg = constructor_arg_kind(self.native_field_classes, class_name) == 'pointer'
+                _, ctor = native_constructor(self.native_field_classes, class_name)
+                tagged = bool(ctor and method_uses_type_tags(ctor))
                 for arg in statement.constructor_arguments:
+                    if tagged:
+                        self.analyze_expression(arg, symbols=globals_work, expression_info=self.expression_info, call_bindings=self.call_bindings)
+                        continue
+                    if owner_arg:
+                        is_null = isinstance(arg, DBaseLiteralExpression) and arg.value_type == 'number' and arg.value == 0
+                        is_object = isinstance(arg, DBaseIdentifierExpression) and self.object_classes.get(
+                            self._object_key(_dbase_object_path(arg.name, arg.line, arg.column)), '').casefold() in self.native_class_names
+                        if not (is_null or is_object):
+                            raise DBaseCompilerError('Owner-Konstruktor erwartet ein erzeugtes Objekt oder NULL.',
+                                line=statement.line, filename=self.filename)
+                        continue
                     info = self.analyze_expression(
                         arg, symbols=globals_work,
                         expression_info=self.expression_info,
@@ -9495,7 +9897,7 @@ class _DBaseProgramAnalyzer(_Stage12ProgramAnalyzer):
                             'Nativer Klassenkonstruktor erwartet einen String.',
                             line=statement.line, filename=self.filename)
                 expected_args = self.native_class_constructor_arity.get(class_name.casefold(), 0)
-                if len(statement.constructor_arguments) != expected_args:
+                if len(statement.constructor_arguments) != expected_args and not (owner_arg and not statement.constructor_arguments):
                     raise DBaseCompilerError(
                         f'Konstruktor {statement.class_name} erwartet {expected_args} Parameter.',
                         line=statement.line, filename=self.filename)
@@ -9509,6 +9911,9 @@ class _DBaseProgramAnalyzer(_Stage12ProgramAnalyzer):
                 self.object_classes[self._object_key(statement.target)] = class_name
                 continue
             if isinstance(statement, DBaseNativePropertyStatement):
+                if statement.value_type == 'pointer':
+                    raise DBaseCompilerError('Rohzeiger-Property nur innerhalb nativer Klassenmethoden verwenden.',
+                                             line=statement.line, filename=self.filename)
                 if statement.expression is not None:
                     info = self.analyze_expression(
                         statement.expression, symbols=globals_work,
@@ -9532,14 +9937,24 @@ class _DBaseProgramAnalyzer(_Stage12ProgramAnalyzer):
                 if self.object_classes[object_key].casefold() not in known:
                     raise DBaseCompilerError("Benutzer-Methode erwartet native CLASS-Instanz.",
                                              line=statement.line, filename=self.filename)
+                from .derived_class_abi import constructor_arg_kind
+                if statement.method_name.casefold() == '__ini__' and constructor_arg_kind(
+                        self.native_field_classes, statement.declaring_class) == 'pointer':
+                    raise DBaseCompilerError('Owner-Konstruktor nur mit NEW oder SUPER().__ini__ aufrufen.',
+                        line=statement.line, filename=self.filename)
                 if statement.argument is not None:
                     info = self.analyze_expression(
                         statement.argument, symbols=globals_work,
                         expression_info=self.expression_info,
                         call_bindings=self.call_bindings)
-                    if info.kind not in _STRING_KINDS | {"number"}:
+                    from .derived_class_abi import method_uses_type_tags
+                    definition = self.native_field_classes[statement.declaring_class.casefold()]
+                    member = next(m for m in definition.methods if m.name.casefold()==statement.method_name.casefold())
+                    allowed = _STRING_KINDS | {"number"}
+                    if method_uses_type_tags(member): allowed |= {"logical", "date", "object"}
+                    if info.kind not in allowed:
                         raise DBaseCompilerError(
-                            "Klassenmethode erwartet einen String oder numerischen Parameter.",
+                            "Klassenmethode erwartet einen unterstuetzten Parameter.",
                             line=statement.line, filename=self.filename)
                 continue
             if isinstance(statement, DBaseNativeMethodStatement):
@@ -9595,7 +10010,10 @@ class _DBaseProgramAnalyzer(_Stage12ProgramAnalyzer):
         return None
 
     def _preview_top_sequence(self, sequence, **kwargs):
-        return super()._preview_top_sequence(self._without_menu(tuple(sequence)), **kwargs)
+        filtered = tuple(statement for statement in sequence
+                         if isinstance(statement, (DBaseNativeMethodStatement, DBaseNativePropertyStatement))
+                         or self._without_menu((statement,)))
+        return super()._preview_top_sequence(filtered, **kwargs)
 
 
 def _analyze_program(statements: Tuple[object, ...], *, filename: str, ffi_prototypes=()) -> _DBaseAnalysis:
@@ -9606,10 +10024,16 @@ def _analyze_program(statements: Tuple[object, ...], *, filename: str, ffi_proto
     native_definitions = native_class_definitions(
         tuple(s for s in statements if isinstance(s, DBaseClassDefinition)))
     analyzer.native_class_names = {s.name.casefold() for s in native_definitions}
+    # The field resolver only needs names and types, not architecture offsets.
+    from types import SimpleNamespace
+    analyzer.native_field_classes = {s.name.casefold(): s for s in native_definitions}
+    analyzer.native_field_classes.setdefault('tobject', SimpleNamespace(
+        name='TObject', parent='', properties=()))
+    from .derived_class_abi import native_constructor
     analyzer.native_class_constructor_arity = {
-        s.name.casefold(): next((len(m.parameters) for m in s.methods
-                                if m.name.casefold() == '__ini__'), 0)
-        for s in native_definitions
+        cls.name.casefold(): len(ctor.parameters) if ctor is not None else 0
+        for cls in native_definitions
+        for _, ctor in (native_constructor(analyzer.native_field_classes, cls.name),)
     }
     return analyzer.run()
 
@@ -9666,7 +10090,10 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
                         contains_exceptions(branch.body) for branch in item.branches):
                     return True
             return False
-        self._has_managed_exceptions = contains_exceptions(statements)
+        from dbase_project_units import current_project_units
+        project_units = current_project_units()
+        self._has_managed_exceptions = (contains_exceptions(statements) or
+            bool(project_units and project_units[0].needed))
         def uses_win32_errors(sequence):
             for item in sequence:
                 if isinstance(item, DBaseCallStatement) and item.call.name.casefold() in (*_WIN32_RAISE_BUILTINS, "win32checkfile"):
@@ -9755,7 +10182,7 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
                 emit("    mov rcx, rax", "    sub rsp, 40",
                           "    call __dbase_exc_strlenA", "    add rsp, 40")
             else:
-                emit("    push eax", "    call __dbase_exc_strlenA", "    add esp, 4")
+                emit("    push eax", "    call __dbase_exc_strlenA")
             emit("    mov dword ptr [__dbase_exception_message_len], eax")
             if self.is64:
                 emit(f"    mov rax, {class_label}",
@@ -9763,6 +10190,8 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
             else:
                 emit(f"    mov dword ptr [__dbase_exception_class_ptr], {class_label}")
             emit(f"    mov dword ptr [__dbase_exception_class_len], {len(literal)}",
+                 f"    mov dword ptr [__dbase_exception_message_type], {_TYPE_STRING}",
+                 f"    mov dword ptr [__dbase_exception_class_type], {_TYPE_STRING}",
                  f"    mov dword ptr [__dbase_exception_id], {type_id}",
                  "    mov dword ptr [__dbase_exception_code], 0",
                  f"    mov {ptr} [__dbase_exception_object_ptr], 0")
@@ -9841,9 +10270,12 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
         from .object_abi import method_label
         native = {c.name.casefold(): c for c in self.native_class_definitions}
         if class_key not in native:
-            raise AssertionError(f"Missing exception class factory: {class_key}")
+            raise DBaseCompilerError(f"Exception-Klasse {class_key} muss fuer THROW lokal definiert oder eingebunden sein.", filename=self.filename)
         ctor = self._exception_native_constructor(class_key)
-        has_arg = ctor is not None and len(ctor.parameters) == 1
+        from .derived_class_abi import constructor_arg_kind, method_uses_type_tags
+        tagged = bool(ctor and method_uses_type_tags(ctor))
+        owner_arg = constructor_arg_kind(native, class_key) == 'pointer'
+        has_arg = ctor is not None and len(ctor.parameters) == 1 and not owner_arg
         if ctor is not None and len(ctor.parameters) > 1:
             raise DBaseCompilerError("Exception.__ini__ unterstuetzt maximal eine Meldung.",
                                      filename=self.filename)
@@ -9855,10 +10287,14 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
         factory = method_label(native[class_key].name,
             'create_with_code' if preinit_code else 'create')
         if self.is64:
-            if has_arg:
+            if owner_arg:
+                self.emit("    xor ecx, ecx")
+            elif has_arg:
                 self.emit("    mov rcx, qword ptr [__dbase_exception_cstr_ptr]")
             if preinit_code:
                 self.emit("    mov edx, dword ptr [__dbase_exception_code]")
+            elif tagged:
+                self.emit(f"    mov edx, {_TYPE_NULL if owner_arg else _TYPE_STRING}")
             self.emit("    sub rsp, 40")
             self.emit(f"    call {factory}")
             self.emit("    add rsp, 40")
@@ -9866,11 +10302,15 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
         else:
             if preinit_code:
                 self.emit("    push dword ptr [__dbase_exception_code]")
-            if has_arg:
+            elif tagged:
+                self.emit(f"    push {_TYPE_NULL if owner_arg else _TYPE_STRING}")
+            if owner_arg:
+                self.emit("    push 0")
+            elif has_arg:
                 self.emit("    push dword ptr [__dbase_exception_cstr_ptr]")
             self.emit(f"    call {factory}")
-            if has_arg or preinit_code:
-                self.emit(f"    add esp, {4 * (int(has_arg) + int(preinit_code))}")
+            if has_arg or owner_arg or preinit_code:
+                self.emit(f"    add esp, {4 * (int(has_arg or owner_arg) + int(preinit_code or tagged))}")
             self.emit("    mov dword ptr [__dbase_exception_object_ptr], eax")
         if not has_arg:
             # If no constructor is declared, still initialize Message through
@@ -9924,7 +10364,6 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
             self.emit("    mov dword ptr [__dbase_exception_message_ptr], eax")
             self.emit("    push eax")
             self.emit("    call __dbase_exc_strlenA")
-            self.emit("    add esp, 4")
             self.emit("    mov dword ptr [__dbase_exception_message_len], eax")
         self.emit(f"{end}:")
         # Register the instance for deterministic destruction at program
@@ -10185,9 +10624,40 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
                 return instance.label
         raise AssertionError(f"Callback-Instanz fehlt: {callback_name}")
 
+    def emit_native_field_read(self, field) -> None:
+        """Stage 703: return the getter value in EAX/RAX, or zero for NULL Self."""
+        from .object_abi import method_label
+        path, owner, prop_name = field
+        slot = self._object_slot(path)
+        label = method_label(owner, 'get_' + prop_name)
+        skip = self.new_label('native_field_null')
+        done = self.new_label('native_field_done')
+        if self.is64:
+            self.emit(f'    mov rcx, qword ptr [{slot}]')
+            self.emit('    test rcx, rcx')
+            self.emit(f'    jz {skip}')
+            self.emit('    sub rsp, 40')
+            self.emit(f'    call {label}')
+            self.emit('    add rsp, 40')
+        else:
+            self.emit(f'    cmp dword ptr [{slot}], 0')
+            self.emit(f'    je {skip}')
+            self.emit(f'    push dword ptr [{slot}]')
+            self.emit(f'    call {label}')
+            self.emit('    add esp, 4')
+        self.emit(f'    jmp {done}')
+        self.emit(f'{skip}:')
+        self.emit('    xor eax, eax')
+        self.emit(f'{done}:')
+
     def emit_numeric_expression(self, expression: DBaseExpression) -> None:
         if isinstance(expression, DBaseIdentifierExpression):
             info = self.current_expression_info[expression]
+            if info.native_field is not None:
+                self.emit_native_field_read(info.native_field)
+                self.emit('    mov dword ptr [__dbase_temp_number], eax')
+                self.emit('    fild dword ptr [__dbase_temp_number]')
+                return
             if info.variable_label == "__dbase_builtin_loginsession":
                 if self.is64:
                     self.emit("    sub rsp, 40")
@@ -10201,6 +10671,31 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
         return super().emit_numeric_expression(expression)
 
     def emit_store_expression_to_slot(self, expression: DBaseExpression, destination: str) -> None:
+        info = self.current_expression_info[expression]
+        if info.kind == 'object' and (info.query_object is not None or info.native_field is not None):
+            if info.native_field is not None:
+                self.emit_native_field_read(info.native_field)
+            else:
+                self._load_object_handle(info.query_object)
+            reg = 'rax' if self.is64 else 'eax'
+            ptr = 'qword ptr' if self.is64 else 'dword ptr'
+            self.emit(f'    mov {ptr} [{destination}_ptr], {reg}')
+            self.emit(f'    mov dword ptr [{destination}_type], {_TYPE_OBJECT}')
+            done = self.new_label('object_value_done')
+            self.emit(f'    test {reg}, {reg}')
+            self.emit(f'    jnz {done}')
+            self.emit(f'    mov dword ptr [{destination}_type], {_TYPE_NULL}')
+            self.emit(f'{done}:')
+            return
+        if info.native_field is not None and info.kind == 'string':
+            from .ffi_string_result import prg_ansi_result
+            self.emit_native_field_read(info.native_field)
+            # Make an independent snapshot; later property changes / Free must
+            # not invalidate a string assigned to a normal dBASE value slot.
+            for instruction in prg_ansi_result(destination, is64=self.is64,
+                                                prefix=self.new_label('native_field_ansi')):
+                self.emit(instruction)
+            return
         if isinstance(expression, DBaseCallExpression) and expression.name.casefold() == "rgb":
             info = self.current_expression_info[expression]
             if info.constant_value is None:
@@ -10210,6 +10705,14 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
         return super().emit_store_expression_to_slot(expression, destination)
 
     def emit_print_expression(self, expression: DBaseExpression, target: str) -> None:
+        info = self.current_expression_info[expression]
+        if info.kind == 'object':
+            raise DBaseCompilerError('Objektreferenz nicht als Text ausgeben; VARTYPE oder ClassName verwenden.', line=expression.line, filename=self.filename)
+        if info.native_field is not None and info.kind == 'string':
+            slot = self.new_storage_slot('native_field_print')
+            self.emit_store_expression_to_slot(expression, slot)
+            self.emit_write_variable_text(slot, target)
+            return
         if isinstance(expression, DBaseCallExpression) and expression.name.casefold() == "rgb":
             info = self.current_expression_info[expression]
             if info.constant_value is None:
@@ -10258,6 +10761,67 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
             self.emit("    call DBaseQtSetColorNormal")
             self.emit("    add esp, 8")
 
+    def _emit_native_cstr(self, source_slot: str) -> str:
+        """Stage 704: counted PRG text -> owned, bounded ANSI C string.
+
+        Native constructors and accessors call lstrlenA; PRG literals are
+        intentionally packed without NUL. Copy exactly the recorded bytes,
+        including the empty/NULL-slot case, then append the terminator.
+        The caller frees this temporary after the native call.
+        """
+        slot = self.new_storage_slot('native_cstr')
+        allocated = self.new_label('native_cstr_allocated')
+        terminate = self.new_label('native_cstr_terminate')
+        ptr, acc = ('qword', 'rax') if self.is64 else ('dword', 'eax')
+        self.emit(f'    mov eax, dword ptr [{source_slot}_len]')
+        self.emit('    inc eax')
+        if self.is64:
+            self.emit('    mov ecx, eax')
+            self.emit_qt_call0('__dbase_malloc')
+        else:
+            self.emit('    push eax')
+            self.emit('    call __dbase_malloc')
+            self.emit('    add esp, 4')
+        self.emit(f'    test {acc}, {acc}')
+        self.emit(f'    jnz {allocated}')
+        if self.is64:
+            self.emit('    mov ecx, 8')
+            self.emit_qt_call0('ExitProcess')
+        else:
+            self.emit('    push 8')
+            self.emit('    call ExitProcess')
+        self.emit(f'{allocated}:')
+        self.emit(f'    mov {ptr} ptr [{slot}_ptr], {acc}')
+        self.emit(f'    cmp dword ptr [{source_slot}_len], 0')
+        self.emit(f'    je {terminate}')
+        if self.is64:
+            self.emit('    mov rcx, rax')
+            self.emit(f'    mov rdx, qword ptr [{source_slot}_ptr]')
+            self.emit(f'    mov r8d, dword ptr [{source_slot}_len]')
+            self.emit_qt_call0('__dbase_memcpy')
+        else:
+            self.emit(f'    push dword ptr [{source_slot}_len]')
+            self.emit(f'    push dword ptr [{source_slot}_ptr]')
+            self.emit('    push eax')
+            self.emit('    call __dbase_memcpy')
+            self.emit('    add esp, 12')
+        self.emit(f'{terminate}:')
+        self.emit(f'    mov {acc}, {ptr} ptr [{slot}_ptr]')
+        self.emit(f'    mov edx, dword ptr [{source_slot}_len]')
+        self.emit(f'    mov byte ptr [{acc}+{"rdx" if self.is64 else "edx"}], 0')
+        return slot
+
+    def _emit_free_native_cstr(self, slot: str) -> None:
+        if self.is64:
+            self.emit(f'    mov rcx, qword ptr [{slot}_ptr]')
+            self.emit_qt_call0('__dbase_native_cstr_free')
+            self.emit(f'    mov qword ptr [{slot}_ptr], 0')
+        else:
+            self.emit(f'    push dword ptr [{slot}_ptr]')
+            self.emit('    call __dbase_native_cstr_free')
+            self.emit('    add esp, 4')
+            self.emit(f'    mov dword ptr [{slot}_ptr], 0')
+
     def emit_native_class_call(self, statement: DBaseNativeClassCallStatement) -> None:
         """Call user CLASS method with Self and forward pending managed exceptions."""
         from .object_abi import method_label
@@ -10270,25 +10834,18 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
             raise DBaseCompilerError(
                 f"Methode {method.name} erwartet {len(method.parameters)} Parameter.",
                 line=statement.line, filename=self.filename)
-        text_arg, value_slot, pointer_slot = False, '', ''
+        from .derived_class_abi import method_uses_type_tags
+        tagged = method_uses_type_tags(method)
+        text_arg, value_slot, pointer_slot, object_arg = False, '', '', False
         if statement.argument is not None:
             info = self.current_expression_info[statement.argument]
             value_slot = self.new_storage_slot('class_call_arg')
             self.emit_store_expression_to_slot(statement.argument, value_slot)
-            if info.kind in _STRING_KINDS:
-                # Methods use NUL-terminated ANSI strings, whereas the PRG
-                # evaluator stores counted strings.  Save the owned temporary
-                # in an independent slot: a nested THROW may reuse the global
-                # exception cstr scratch variable.
+            if info.kind in _STRING_KINDS | {'date'}:
                 text_arg = True
-                pointer_slot = self.new_storage_slot('class_call_cstr')
-                self._emit_exception_cstr(value_slot)
-                if self.is64:
-                    self.emit('    mov rax, qword ptr [__dbase_exception_cstr_ptr]')
-                    self.emit(f'    mov qword ptr [{pointer_slot}_ptr], rax')
-                else:
-                    self.emit('    mov eax, dword ptr [__dbase_exception_cstr_ptr]')
-                    self.emit(f'    mov dword ptr [{pointer_slot}_ptr], eax')
+                pointer_slot = self._emit_native_cstr(value_slot)
+            elif info.kind == 'object':
+                object_arg = True
             else:
                 self.emit(f'    fld qword ptr [{value_slot}_num]')
                 self.emit('    fistp dword ptr [__dbase_temp_number]')
@@ -10301,8 +10858,14 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
             if statement.argument is not None:
                 if text_arg:
                     self.emit(f'    mov rdx, qword ptr [{pointer_slot}_ptr]')
+                elif object_arg:
+                    self.emit(f'    mov rdx, qword ptr [{value_slot}_ptr]')
                 else:
-                    self.emit('    movsxd rdx, dword ptr [__dbase_temp_number]')
+                    self.emit('    mov edx, dword ptr [__dbase_temp_number]')
+                    self.emit('    shl rdx, 32')
+                    self.emit('    sar rdx, 32')
+                if tagged:
+                    self.emit(f'    mov r8d, dword ptr [{value_slot}_type]')
             self.emit('    sub rsp, 40')
             self.emit(f'    call {method_label(owner.name, method.name)}')
             self.emit('    add rsp, 40')
@@ -10310,24 +10873,20 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
             self.emit(f'    cmp dword ptr [{object_slot}], 0')
             self.emit(f'    je {skipped}')
             if statement.argument is not None:
+                if tagged:
+                    self.emit(f'    push dword ptr [{value_slot}_type]')
                 if text_arg:
                     self.emit(f'    push dword ptr [{pointer_slot}_ptr]')
+                elif object_arg:
+                    self.emit(f'    push dword ptr [{value_slot}_ptr]')
                 else:
                     self.emit('    push dword ptr [__dbase_temp_number]')
             self.emit(f'    push dword ptr [{object_slot}]')
             self.emit(f'    call {method_label(owner.name, method.name)}')
-            self.emit(f'    add esp, {8 if statement.argument is not None else 4}')
+            self.emit(f'    add esp, {12 if tagged else 8 if statement.argument is not None else 4}')
         self.emit(f'{skipped}:')
         if text_arg:
-            if self.is64:
-                self.emit(f'    mov rcx, qword ptr [{pointer_slot}_ptr]')
-                self.emit('    sub rsp, 40')
-                self.emit('    call __dbase_exc_free')
-                self.emit('    add rsp, 40')
-            else:
-                self.emit(f'    push dword ptr [{pointer_slot}_ptr]')
-                self.emit('    call __dbase_exc_free')
-                self.emit('    add esp, 4')
+            self._emit_free_native_cstr(pointer_slot)
         if self._has_managed_exceptions:
             self.emit_exception_check()
         self.emit(f'{finished}:')
@@ -10400,7 +10959,7 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
             self.emit(f'    mov dword ptr [{result_slot}_type], {_TYPE_NUMBER}')
             if statement.print_result:
                 self.emit('    fld qword ptr [' + result_slot + '_num]')
-                self.emit_write_number_from_st0('console')
+                self.emit_write_number_from_st0('runtime')
         elif result_kind == 'LPCSTR' and (statement.result_name or statement.print_result):
             result_slot = (self.global_variable_labels[statement.result_name.casefold()]
                            if statement.result_name else self.new_storage_slot('native_text'))
@@ -10408,10 +10967,11 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
                                                prefix=self.new_label('class_cstr')):
                 self.emit(instruction)
             if statement.print_result:
-                self.emit_write_variable_text(result_slot, 'console')
+                self.emit_write_variable_text(result_slot, 'runtime')
         if statement.print_result:
             label, length = self.text_literal('\r\n')
-            self.emit_write_static(label, length, 'console')
+            self.emit_write_static(label, length, 'runtime')
+            self.emit_qt_call0('DBaseQtProcessEvents')
         if self._has_managed_exceptions:
             self.emit_exception_check()
 
@@ -10428,20 +10988,75 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
         elif class_name.casefold() in self.native_class_names:
             from .object_abi import method_label
             factory = method_label(statement.class_name, 'create')
-            if statement.constructor_arguments:
-                argument_slot = self.new_storage_slot('ctor_arg')
-                self.emit_store_expression_to_slot(statement.constructor_arguments[0], argument_slot)
+            from .derived_class_abi import constructor_arg_kind, native_constructor, method_uses_type_tags
+            definitions = {c.name.casefold(): c for c in self.native_class_definitions}
+            _, ctor = native_constructor(definitions, statement.class_name)
+            if ctor and method_uses_type_tags(ctor):
+                arg = statement.constructor_arguments[0] if statement.constructor_arguments else None
+                slot = self.new_storage_slot('typed_ctor_arg')
+                cstr_slot = None
+                reg = 'rax' if self.is64 else 'eax'
+                if arg is None:
+                    self.emit(f'    mov dword ptr [{slot}_type], {_TYPE_NULL}')
+                    self.emit('    xor eax, eax')
+                else:
+                    self.emit_store_expression_to_slot(arg,slot)
+                    kind = self.current_expression_info[arg].kind
+                    if kind in _STRING_KINDS | {'date'}:
+                        cstr_slot = self._emit_native_cstr(slot)
+                        self.emit(f'    mov {reg}, {"qword" if self.is64 else "dword"} ptr [{cstr_slot}_ptr]')
+                    elif kind == 'object':
+                        self.emit(f'    mov {reg}, {"qword" if self.is64 else "dword"} ptr [{slot}_ptr]')
+                    else:
+                        # For incompatible scalars only the type matters; keep the
+                        # payload harmless. The constructor can THROW on the tag.
+                        self.emit('    xor eax, eax')
                 if self.is64:
-                    self.emit(f'    mov rcx, qword ptr [{argument_slot}_ptr]')
+                    self.emit('    mov rcx, rax')
+                    self.emit(f'    mov edx, dword ptr [{slot}_type]')
                     self.emit('    sub rsp, 40')
                     self.emit(f'    call {factory}')
                     self.emit('    add rsp, 40')
                     self.emit(f'    mov qword ptr [{target_slot}], rax')
                 else:
-                    self.emit(f'    push dword ptr [{argument_slot}_ptr]')
+                    self.emit(f'    push dword ptr [{slot}_type]')
+                    self.emit('    push eax')
+                    self.emit(f'    call {factory}')
+                    self.emit('    add esp, 8')
+                    self.emit(f'    mov dword ptr [{target_slot}], eax')
+                if cstr_slot is not None:
+                    self._emit_free_native_cstr(cstr_slot)
+            elif constructor_arg_kind(definitions, statement.class_name) == 'pointer':
+                arg = statement.constructor_arguments[0] if statement.constructor_arguments else None
+                if isinstance(arg, DBaseIdentifierExpression):
+                    self._load_object_handle(_dbase_object_path(arg.name, arg.line, arg.column))
+                else:
+                    self.emit('    xor eax, eax')
+                if self.is64:
+                    for instruction in ('    mov rcx, rax', '    sub rsp, 40',
+                              f'    call {factory}', '    add rsp, 40',
+                              f'    mov qword ptr [{target_slot}], rax'):
+                        self.emit(instruction)
+                else:
+                    for instruction in ('    push eax', f'    call {factory}', '    add esp, 4',
+                              f'    mov dword ptr [{target_slot}], eax'):
+                        self.emit(instruction)
+            elif statement.constructor_arguments:
+                argument_slot = self.new_storage_slot('ctor_arg')
+                self.emit_store_expression_to_slot(statement.constructor_arguments[0], argument_slot)
+                cstr_slot = self._emit_native_cstr(argument_slot)
+                if self.is64:
+                    self.emit(f'    mov rcx, qword ptr [{cstr_slot}_ptr]')
+                    self.emit('    sub rsp, 40')
+                    self.emit(f'    call {factory}')
+                    self.emit('    add rsp, 40')
+                    self.emit(f'    mov qword ptr [{target_slot}], rax')
+                else:
+                    self.emit(f'    push dword ptr [{cstr_slot}_ptr]')
                     self.emit(f'    call {factory}')
                     self.emit('    add esp, 4')
                     self.emit(f'    mov dword ptr [{target_slot}], eax')
+                self._emit_free_native_cstr(cstr_slot)
             else:
                 self.emit('    sub rsp, 40' if self.is64 else f'    call {factory}')
                 if self.is64:
@@ -10484,7 +11099,9 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
         if statement.expression is not None:
             value_slot = self.new_storage_slot('native_property_value')
             self.emit_store_expression_to_slot(statement.expression, value_slot)
-            if not is_string:
+            if is_string:
+                cstr_slot = self._emit_native_cstr(value_slot)
+            else:
                 emit_many(f'    fld qword ptr [{value_slot}_num]')
                 emit_many('    fistp dword ptr [__dbase_temp_number]')
         skip = self.new_label('native_property_skip')
@@ -10493,7 +11110,7 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
                       '    test rcx, rcx', f'    jz {skip}')
             if statement.expression is not None:
                 if is_string:
-                    emit_many(f'    mov rdx, qword ptr [{value_slot}_ptr]')
+                    emit_many(f'    mov rdx, qword ptr [{cstr_slot}_ptr]')
                 else:
                     emit_many('    mov edx, dword ptr [__dbase_temp_number]')
             emit_many('    sub rsp, 40', f'    call {label}', '    add rsp, 40')
@@ -10501,7 +11118,7 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
             emit_many(f'    cmp dword ptr [{object_slot}], 0', f'    je {skip}')
             if statement.expression is not None:
                 if is_string:
-                    emit_many(f'    push dword ptr [{value_slot}_ptr]')
+                    emit_many(f'    push dword ptr [{cstr_slot}_ptr]')
                 else:
                     emit_many('    push dword ptr [__dbase_temp_number]')
             emit_many(f'    push dword ptr [{object_slot}]', f'    call {label}',
@@ -10513,19 +11130,22 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
                       f'{done}:')
         else:
             emit_many(f'{skip}:')
+        if statement.expression is not None and is_string:
+            self._emit_free_native_cstr(cstr_slot)
         if statement.print_result:
             if is_string:
                 value = self.new_storage_slot('native_property_text')
                 for instruction in prg_ansi_result(value, is64=self.is64,
                                                    prefix=self.new_label('native_prop_ansi')):
                     emit_many(instruction)
-                self.emit_write_variable_text(value, 'console')
+                self.emit_write_variable_text(value, 'runtime')
             else:
                 emit_many('    mov dword ptr [__dbase_temp_number], eax',
                           '    fild dword ptr [__dbase_temp_number]')
-                self.emit_write_number_from_st0('console')
+                self.emit_write_number_from_st0('runtime')
             label_crlf, length = self.text_literal('\r\n')
-            self.emit_write_static(label_crlf, length, 'console')
+            self.emit_write_static(label_crlf, length, 'runtime')
+            self.emit_qt_call0('DBaseQtProcessEvents')
 
     def emit_session_login(self, statement: DBaseSessionLoginStatement) -> None:
         session_slot = self._object_slot(statement.target)
@@ -10801,7 +11421,8 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
 
     def build(self) -> str:
         assembly = super().build()
-        if self.native_class_definitions and any(
+        from dbase_project_units import owns_shared_helpers
+        if owns_shared_helpers() and self.native_class_definitions and any(
                 any(any(re.match(r'(?i)^\s*throw\b', text) for _ln, text in method.body)
                     for method in cls.methods)
                 for cls in self.native_class_definitions):
@@ -10828,25 +11449,33 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
             if show_marker in assembly and default_call not in assembly:
                 assembly = assembly.replace(show_marker, default_call + show_marker, 1)
 
-        if self.native_class_definitions and any(
-            name in self.native_class_names for name in ('exception',)):
+        if 'call __dbase_native_cstr_free\n' in assembly:
+            marker = 'import __dbase_malloc, "msvcrt.dll", "malloc"\n'
+            assembly = assembly.replace(marker, marker +
+                'import __dbase_native_cstr_free, "msvcrt.dll", "free"\n', 1)
+        from dbase_project_exceptions import current_project_exceptions
+        scope = current_project_exceptions()
+        project_cleanup = bool(scope and scope[1] and scope[0].needed)
+        if project_cleanup or (self.native_class_definitions and
+                               'exception' in self.native_class_names):
             marker = 'import __dbase_malloc, "msvcrt.dll", "malloc"\n'
             imports = ('import __dbase_exc_free, "msvcrt.dll", "free"\n'
                        'import __dbase_exc_strlenA, "kernel32.dll", "lstrlenA"\n'
                        'import __dbase_exc_object_free, "libd64_qt5.dll", "jit_object_free"\n')
             # The factory and setter use the C ABI, not the packed dBL slots.
             assembly = assembly.replace(marker, marker + imports, 1)
-            # Emit the cleanup before the VMT-injection pass so object symbols
-            # are in .text and the head pointer is a zero-filled .bss slot.
-            assembly = assembly.replace('section .data\n',
-                        self._exception_cleanup_asm(self.is64) + '\nsection .data\n', 1)
+            # Keep the head definition available to the optimizers; Stage 718
+            # later externalizes it for member objects.  Only the owner emits
+            # the cleanup body and shutdown call. Standalone behavior is intact.
             assembly = assembly.rstrip() + ('\n__dbase_exception_objects_head:\n'
                                           '    resq 1\n' if self.is64 else
                                           '\n__dbase_exception_objects_head:\n    resd 1\n')
-            # This is reached once, after DBaseQtExec and before DLL shutdown.
-            assembly = assembly.replace('    call DBaseConsoleShutdown\n',
-                                        '    call __dbase_exception_cleanup_all\n'
-                                        '    call DBaseConsoleShutdown\n', 1)
+            if scope is None or project_cleanup:
+                assembly = assembly.replace('section .data\n',
+                            self._exception_cleanup_asm(self.is64) + '\nsection .data\n', 1)
+                assembly = assembly.replace('    call DBaseConsoleShutdown\n',
+                                            '    call __dbase_exception_cleanup_all\n'
+                                            '    call DBaseConsoleShutdown\n', 1)
         if self.native_class_definitions:
             from .object_abi import inject_class_assembly
             assembly = inject_class_assembly(assembly, self.native_class_definitions, target=self.target, ffi_prototypes=self.ffi_prototypes, filename=self.filename)
@@ -10858,6 +11487,13 @@ class _DBaseCodeGenerator(_Stage12CodeGenerator):
                 # valid there and was rejected by the PE32/PE64 assembler.
                 object_data.append("    resq 1" if self.is64 else "    resd 1")
             assembly = assembly.rstrip() + "\n" + "\n".join(object_data) + "\n"
+        if self.is64:
+            # The linker reserves bare ExitProcess for legacy stack-ABI ASM.
+            # dBASE already supplies RCX / Win64 shadow space: use a direct
+            # import alias rather than the legacy stack-argument adapter.
+            assembly = assembly.replace('import ExitProcess,', 'import ExitProcess_dbase_native,')
+            assembly = re.sub(r'(?m)^([ \t]*call )ExitProcess[ \t]*$',
+                              r'\1ExitProcess_dbase_native', assembly)
         return assembly
 
 
@@ -10922,11 +11558,22 @@ def compile_dbase_to_assembly(
             source, filename=filename, target=target,
             include_paths=include_paths, peephole_options=peephole_options,
         )
+        from dbase_project_units import finish_unit_assembly
+        library_result = replace(library_result, assembly=finish_unit_assembly(library_result.assembly, filename))
         return _stage609_dbase_peephole(library_result, target, peephole_options)
     if str(source_kind).casefold() != "program":
         raise DBaseCompilerError(
             f"Unbekannte dBASE-Quellart: {source_kind}", filename=filename,
         )
+    from dbase_project_units import current_project_units, owns_shared_helpers, compile_project_member
+    if current_project_units() is not None and not owns_shared_helpers():
+        from dbase_project_units import finish_unit_assembly
+        member = compile_project_member(source, filename=filename, target=target,
+            include_paths=include_paths, peephole_options=peephole_options,
+            windows_application_mode=windows_application_mode,workstation_mode=workstation_mode,
+            debug_theme=debug_theme)
+        member = replace(member, assembly=finish_unit_assembly(member.assembly, filename))
+        return _stage609_dbase_peephole(member, target, peephole_options)
     result = _stage12_compile_dbase_to_assembly(
         source,
         filename=filename,
@@ -10936,6 +11583,9 @@ def compile_dbase_to_assembly(
         debug_theme=debug_theme,
         include_paths=include_paths,
     )
+    from dbase_project_units import finish_unit_assembly, partition_project_routines
+    root_assembly, _ = partition_project_routines(result.assembly)
+    result = replace(result, assembly=finish_unit_assembly(root_assembly, filename))
     stage13_notes = (
         "dBase-Ausbaustufe 13: globales APPLICATION-Objekt _app und eingebaute MENU-Klasse.",
         "this ist auf Top-Level ein Alias fuer _app; Memberpfade werden als native Objekt-Handles gespeichert.",

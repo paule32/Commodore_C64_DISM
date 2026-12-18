@@ -1,0 +1,23 @@
+# Stage 697 – dBASE-Module: Startdatei, Speicherstatus und Lade-Vorspann
+
+**Verbindliche Basis:** `d64_dism_stage696(1).zip`. Keine anderen Entwicklungszweige übernommen.
+
+## Bedienung
+
+- Unter `dBASE Programme -> Module` besitzen neue, hinzugefügte und aus der Projektdatei wiederhergestellte Dateiblätter eine native Qt5-CheckBox links. Die rechte Projektzuordnungs-ComboBox bleibt unverändert.
+- Es ist höchstens eine CheckBox aktiv. Das Setzen einer anderen CheckBox entfernt das bisherige Häkchen. Die CheckBox kann auch wieder deaktiviert werden; ohne Häkchen bleibt der bisherige Stage-696-Link-/Startablauf erhalten.
+- Die Auswahl wird beim Speichern des Projekts als `start`-Attribut im bestehenden INI-Abschnitt `Category.dbase.modules` gespeichert. Ältere Projekte ohne Attribut bleiben lesbar. Bei mehrfach gesetzten Attributen gewinnt das erste gespeicherte Modul.
+- Wenn eine Startdatei gewählt ist, kann nur dieses Modul als Projekt-EXE-/DLL-Einstieg gelinkt bzw. gestartet werden. Andere Module bleiben editierbar und assemblierbar. Ein Wechsel invalidiert die bisherigen Link-Freigaben. Die separate `Programme`-Objektbehandlung bleibt bestehen.
+- `Neu: Module` erzeugt einen Editor und ein vorläufiges Blatt ohne PRG-Datei. Die doppelte Stage-696-Aktion `Neu: Modul`, die über den alten Dateierzeugungsdialog eine Leerdatei anlegte, wurde beseitigt. Die separate Kategorie `Programme` behält ihr bisheriges Verhalten. Das bisherige automatische Anlegen einer `.pro`-Projektdatei bei Bedarf bleibt erhalten.
+- Ein noch nie gespeichertes Modul wird im Baum fett dargestellt (zusätzlich zum vorhandenen Tab-Hinweis `[Speichern unter ...]`). Die Rollen `Qt.UserRole + 307` und `_dbase_module_needs_save_as` bleiben erhalten; die exklusive CheckBox verwendet zusätzlich `Qt.UserRole + 316` zur Erkennung tatsächlicher Zustandsänderungen. Unbenannte Blätter ohne Pfad werden nicht in `.pro` geschrieben.
+- `Alle speichern` / Strg+S und `Speichern unter ...` übernehmen erst nach erfolgreichem Schreiben den tatsächlichen Dateinamen, den internen absoluten Pfad, die bestehende Startdatei-Auswahl und die Projektzuordnung. Abbruch oder Schreibfehler lassen den vorläufigen Namen und Speicher-Flag bestehen. Die bislang geltende Speicherabfrage beim Verlassen eines vorläufigen Moduls bleibt bestehen. Bei späterem Speichern unter einem anderen Namen wird das vorhandene Modulblatt ebenfalls aktualisiert, ohne die alte Datei zu löschen.
+- Ein Klick auf ein gespeichertes Modul verwendet `open_document(..., language_override="dbase")` innerhalb des bestehenden `run_with_operation_prelude`. Der korrekte Quelltext-Tab wird aktiviert; bereits geöffnete dBASE-Dokumente werden nicht unnötig dupliziert. Das vorhandene Splash-Fenster und der separate Stage-696-GIF-Renderer bleiben in Verwendung; der Vorspann wird bei Erfolg und Fehler beendet. Ein CheckBox-Klick ist kein Dateiöffnungsbefehl. Vorläufige Module werden aus dem RAM aktiviert.
+- Das Original `data/loader.gif` fehlt in der bereitgestellten Basis. Es wird nicht ersetzt. Stage 697 enthält für die Operations-Splash-Anzeigen `data/loader_fallback.gif` (12 Frames, Endlosschleife), das nur verwendet wird, wenn das Original nicht gefunden wird. Die Spec bindet beide vorhandenen Dateien ein.
+
+## Teststand
+
+- `test_stage697.py`: 7 Tests erfolgreich, Qt-unabhängige Ausführung extrahierter Originalmethoden und der tatsächlichen INI-Serialisierungs-/Ladeschleifen.
+- `test_stage614.py`, `test_stage692.py`, `test_stage696.py`: zusammen 19 Tests erfolgreich. In Stage 614 wurde ausschließlich die Testattrappe für CheckBox-, Font- und Startdatei-Methoden erweitert, vorhandene Assertions sind unverändert. Die Stage-668-Link-Testattrappe wurde um die neue Freigabemethode ergänzt (Legacy-Fall ohne markiertes Modul).
+- Der vollständige Quelltext ist unter Python 3.13 nach flüchtigem Entfernen der Python-3.15-`lazy`-Syntax kompilierbar. Die ausgelieferte Python-Datei enthält weiterhin die Originalsyntax.
+- Die erweiterte Prüfung der Stages 667–669 wurde nicht vollständig abgeschlossen. Ein alter Stage-667-Test erwartet `writer(compiled)` in `assemble_project_dbase_module_object`. Die geprüfte Methode ist byte-/textgleich mit der Stage-696-Basis und enthält diese Zeichenfolge bereits dort nicht. Das ist keine durch Stage 697 eingeführte Änderung. Der gezielte Stage-667-Test zum unveränderten Link-Ablauf anderer Build-Typen lief erfolgreich.
+- Windows, Python 3.15 und PyQt5 stehen in der Prüfungsumgebung nicht zur Verfügung. Native GUI-Sichtprüfung, reale Mausinteraktion, Windows-EXE-/PyInstaller-Build und Animation im tatsächlichen Windows-Prozess sind nicht bestätigt. Die ursprünglichen externen Build-Abhängigkeiten bleiben erforderlich.

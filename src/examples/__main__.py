@@ -151,6 +151,9 @@ def weiter():
     pass
 
 def main() -> int:
+    if sys.argv[1:2] == ['--d64-splash-worker']:
+        from examples.splash_animation_worker import main as worker_main
+        return worker_main(sys.argv[2:], lambda: _make_c64_splash(_load_splash_font()))
     # Stage 258: QtWebEngine verlangt AA_ShareOpenGLContexts, bevor die
     # QGuiApplication/QApplication konstruiert wird. Das Attribut hier im
     # Launcher zu setzen ist entscheidend, weil __main__.py die QApplication
@@ -185,7 +188,7 @@ def main() -> int:
             Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint,
         )
         splash.setObjectName("c64_startup_splash")
-        # Fallback for frozen applications, missing external Python or a
+        # Fallback for a failed worker initialization or a
         # missing/invalid GIF: keep the original in-process loading splash.
         if loader_path is not None:
             movie = QMovie(str(loader_path))
