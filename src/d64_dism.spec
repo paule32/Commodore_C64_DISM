@@ -221,3 +221,8 @@ def _copy_external_root_item(source: Path, relative_target: str) -> None:
 for source, relative_target in external_root_items:
     _copy_external_root_item(source, relative_target)
 
+
+# Stage 727: copy a locally provided C64 character ROM, never require or redistribute it.
+character_rom = ROOT / "data" / "chargen-01.bin"
+if character_rom.is_file():
+    _copy_external_root_item(character_rom, "data/chargen-01.bin")

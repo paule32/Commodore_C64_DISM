@@ -72848,6 +72848,12 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
             layout.addWidget(self.prolog_build_progress)
             self.set_dark_mode(dark_mode)
             self._invalidate_c64_overlay_cache()
+            # Stage 731: retain the actual last saved text independently of
+            # QTextDocument's modified flag (also for newly named ASM tabs).
+            self._saved_assembler_source = self.raw_editor.toPlainText()
+            self._assembler_synced_text = self._saved_assembler_source
+            self._assembler_hex_edit = None
+            self._assembler_hex_mirror_valid = True
 
         def _schedule_c64_overlay_refresh(self, delay_ms: int = 16) -> None:
             """Koalesziert alle Scroll-/Resize-Refreshes in einen GUI-Tick."""
@@ -73834,19 +73840,26 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
             return language, editor.help_word_at_cursor()
 
         @property
+        def is_c64_assembler_source(self) -> bool:
+            return (self.is_assembler_document and self.build_target == "c64"
+                    and not self.binary_disassembly_mode
+                    and not self.is_dbase_document and not self.is_basic_document)
+
+        def _assembler_source_differs(self) -> bool:
+            saved = getattr(self, "_saved_assembler_source", None)
+            return (self.is_c64_assembler_source and saved is not None
+                    and self.raw_editor.toPlainText() != saved)
+
+        @property
         def is_modified(self) -> bool:
-            return (
-                self.raw_editor.document().isModified()
-                or self.hex_editor.is_modified
-                or self.generated_assembly_editor.document().isModified()
-            )
+            return (self.source_is_modified
+                    or self.generated_assembly_editor.document().isModified())
 
         @property
         def source_is_modified(self) -> bool:
-            return (
-                self.raw_editor.document().isModified()
-                or self.hex_editor.is_modified
-            )
+            return (self.raw_editor.document().isModified()
+                    or self.hex_editor.is_modified
+                    or self._assembler_source_differs())
 
         def text_for_saving(self, target_suffix: Optional[str] = None) -> str:
             suffix = (
@@ -73890,7 +73903,24 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
                 return self.raw_editor.basic_source_with_line_numbers("\n")
             return self.raw_editor.toPlainText()
 
+        def _assembler_text_is_authoritative(self) -> bool:
+            if not self.is_c64_assembler_source:
+                return False
+            # A dirty flag is not provenance. Only a genuine HEX edit whose
+            # exact bytes AND decoded text still match may override encoding
+            # of the live source. Keep that proof even after a successful save.
+            proof = getattr(self, "_assembler_hex_edit", None)
+            if self._hex_build_preview_path is not None or proof is None:
+                return True
+            return not (proof[0] == self.raw_editor.toPlainText()
+                        and proof[1] == self.hex_editor.data())
+
         def data_for_saving(self, target_suffix: Optional[str] = None) -> bytes:
+            # Stage 736: the live source owns ASM saves, irrespective of flags.
+            if self.is_c64_assembler_source:
+                if self._assembler_text_is_authoritative():
+                    return self.text_for_saving(target_suffix).encode(self.encoding)
+                return self.hex_editor.data()
             if self._hex_build_preview_path is not None:
                 if self.binary_disassembly_mode and self._data_source == "hex":
                     return bytes(self._hex_build_input_bytes or b"")
@@ -73899,7 +73929,43 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
                 return self.hex_editor.data()
             return self.text_for_saving(target_suffix).encode(self.encoding)
 
-        def mark_saved(self) -> None:
+        def mark_saved(self, *, assembler_text=None, assembler_data=None) -> None:
+            if self.is_c64_assembler_source:
+                # Record the exact snapshot written, not whatever happens to
+                # be visible after theme/project callbacks have run.
+                if assembler_text is None:
+                    assembler_text = self.raw_editor.toPlainText()
+                if assembler_data is None:
+                    assembler_data = self.data_for_saving()
+                self._saved_assembler_source = assembler_text
+                if self.raw_editor.toPlainText() != assembler_text:
+                    self.raw_editor.document().setModified(True)
+                    self._view_modification_changed(True)
+                    return
+                proof = getattr(self, "_assembler_hex_edit", None)
+                if (proof is not None and proof[0] == assembler_text
+                        and proof[1] == self.hex_editor.data()
+                        and proof[1] != assembler_data):
+                    # A further byte-only edit (same decoded text) arrived.
+                    self.raw_editor.document().setModified(True)
+                    self._view_modification_changed(True)
+                    return
+                self._assembler_synced_text = assembler_text
+                self._assembler_hex_mirror_valid = True
+                if self._hex_build_preview_path is None:
+                    was_syncing = self._syncing_views
+                    self._syncing_views = True
+                    try:
+                        self.hex_editor.set_data(assembler_data, modified=False)
+                    finally:
+                        self._syncing_views = was_syncing
+                if proof is not None and proof == (assembler_text, assembler_data):
+                    self._data_source = "hex"
+                else:
+                    self._assembler_hex_edit = None
+                    self._data_source = "text"
+            else:
+                self._saved_assembler_source = self.raw_editor.toPlainText()
             self.raw_editor.document().setModified(False)
             self.hex_editor.mark_saved()
             self._view_modification_changed(False)
@@ -73945,6 +74011,15 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
         def _raw_text_changed(self) -> None:
             if self._syncing_views:
                 return
+            if self.is_c64_assembler_source:
+                text = self.raw_editor.toPlainText()
+                # Rehighlighting may emit textChanged without changing text.
+                if text == getattr(self, "_assembler_synced_text", None):
+                    return
+                self._assembler_synced_text = text
+                self._assembler_hex_edit = None
+                self._assembler_hex_mirror_valid = False
+                self._data_source = "text"
             # Ein Build-Snapshot ist nur gueltig bis zur naechsten Quellaenderung.
             if self._hex_build_preview_path is not None and self.binary_disassembly_mode:
                 # Die angezeigten Ausgabe-Bytes sind niemals die Eingabedatei.
@@ -73965,6 +74040,8 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
             if self.binary_disassembly_mode:
                 self._view_modification_changed(True)
                 return
+            if self.is_c64_assembler_source:
+                self._data_source = "text"
             if (
                 self.is_basic_document
                 or self.is_pascal_document
@@ -73984,6 +74061,9 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
                 # BASIC overflow lines are intentionally visible in red. Until
                 # they receive a valid <=65535 gutter number the Hex view cannot
                 # represent the save image, but editing must remain possible.
+                if self.is_c64_assembler_source:
+                    # No stale byte edits may replace an unencodable source.
+                    self.hex_editor.set_read_only(True)
                 self._view_modification_changed(True)
                 return
 
@@ -73991,6 +74071,8 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
             try:
                 self.hex_editor.set_data(data, modified=False)
                 self._data_source = "text"
+                if self.is_c64_assembler_source:
+                    self._assembler_hex_mirror_valid = True
             finally:
                 self._syncing_views = False
             self._view_modification_changed(True)
@@ -74051,6 +74133,35 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
             if self._syncing_views or self._hex_build_preview_path is not None:
                 return
             data = self.hex_editor.data()
+            if self.is_c64_assembler_source:
+                # Never let a delayed/mirrored HEX notification replace source
+                # while the user is editing text. Real HEX edits occur in HEX.
+                current = self.raw_editor.toPlainText()
+                if (not self.hex_editor.is_modified
+                        or self.views.currentWidget() is not self.hex_editor
+                        or not getattr(self, "_assembler_hex_mirror_valid", True)
+                        or current != getattr(self, "_assembler_synced_text", current)):
+                    # Repair the mirror, not the source, after a stale event.
+                    proof = getattr(self, "_assembler_hex_edit", None)
+                    try:
+                        mirror = (proof[1] if proof is not None and proof[0] == current
+                                  else self.text_for_saving().encode(self.encoding))
+                    except (UnicodeError, ValueError):
+                        self._assembler_hex_mirror_valid = False
+                        self.hex_editor.set_read_only(True)
+                    else:
+                        self._syncing_views = True
+                        try:
+                            self.hex_editor.set_data(
+                                mirror, modified=bool(proof is not None
+                                                     and proof[0] == current
+                                                     and self.hex_editor.is_modified))
+                            self._assembler_synced_text = current
+                            self._assembler_hex_mirror_valid = True
+                        finally:
+                            self._syncing_views = False
+                    self._view_modification_changed(True)
+                    return
 
             # Stage 256: Bei C64-.prg/.bin darf der Rohdaten-Editor niemals
             # eine Latin-1-Darstellung der Binärbytes zeigen. Er bleibt die
@@ -74090,6 +74201,9 @@ QMessageBox QPushButton:hover { background-color: #e4f1fb; }""")
                 self.raw_editor.setPlainText(text)
                 self.raw_editor.document().setModified(False)
                 self._data_source = "hex"
+                if self.is_c64_assembler_source:
+                    self._assembler_synced_text = self.raw_editor.toPlainText()
+                    self._assembler_hex_edit = (self._assembler_synced_text, data)
             finally:
                 self._syncing_views = False
             self._view_modification_changed(True)
@@ -114231,9 +114345,9 @@ QLabel#instrument_status {{ color: {accent}; font-weight: bold; }}
         MAX_WINDOW_HEIGHT = 1000
         MAX_MATH_DOCK_HEIGHT = 900
         # Stage 212: Das seitlich angedockte Projekt/Informationen-Fenster
-        # darf niemals mehr als ein Viertel der Hauptfensterbreite belegen.
+        # darf maximal die Haelfte der Hauptfensterbreite belegen (Stage 737).
         # Floating bleibt bewusst unbeschränkt.
-        PROJECT_INFORMATION_DOCK_WIDTH_DIVISOR = 4
+        PROJECT_INFORMATION_DOCK_WIDTH_DIVISOR = 2
         PROJECT_INFORMATION_DOCK_UNBOUNDED_WIDTH = 16777215
         MIN_MATH_FLOATING_WIDTH = 360
         MIN_MATH_FLOATING_HEIGHT = 320
@@ -115140,7 +115254,7 @@ border-radius: 7px;}}"""
             self._update_frameless_corner_mask()
             self._layout_frameless_resize_overlays()
             # Stage 212: Auch beim Verkleinern/Vergrößern des Hauptfensters
-            # bleibt das Projekt/Informationen-Dock auf maximal 1/4 begrenzt.
+            # bleibt das Projekt/Informationen-Dock auf maximal 1/2 begrenzt.
             # Die Methode ist vor _create_right_dock() gefahrlos aufrufbar.
             self._enforce_project_information_dock_width()
             self._schedule_dbase_program_file_information_resize()
@@ -116561,7 +116675,7 @@ border-radius: 7px;}}"""
                 help_compiler = dock is getattr(self, "turbo_help_compiler_dock", None)
                 if (help_compiler and info is not None and info.isVisible()
                         and not info.isFloating()):
-                    # Preserve the 1/4-window width restriction of the
+                    # Preserve the 1/2-window width restriction of the
                     # Projekt-Informationen dock; give the rest to Help.
                     width_limit = max(1, int(self._project_information_dock_width_limit()))
                     info_width = min(width_limit, max(1, int(
@@ -127178,7 +127292,7 @@ border-radius: 7px;}}"""
                     )
                 page._run_after_data_editor_commit(_save_after_dbf_commit)
                 return
-            self.save_all_open_documents()
+            self.save_all_open_documents(force_current_source=True)
 
         def _ensure_dbase_table_designer(self) -> None:
             if self.dbase_table_designer_widget is not None:
@@ -133113,6 +133227,39 @@ QToolButton#project_open_button:disabled {
     background-color: #252c37;
     border-color: #3d4755;
 }
+/* Stage 737: native QTabBar overflow controls and C64 text-arrow buttons. */
+QToolButton[c64KeyboardDropdown="true"],
+QTabBar QToolButton#ScrollLeftButton,
+QTabBar QToolButton#ScrollRightButton {
+    color: #f0f2f5;
+    background-color: #343e4d;
+    border: 1px solid #596779;
+    border-radius: 3px;
+    padding: 0px;
+}
+QToolButton[c64KeyboardDropdown="true"]:hover,
+QTabBar QToolButton#ScrollLeftButton:hover,
+QTabBar QToolButton#ScrollRightButton:hover {
+    background-color: #414d5f;
+    border-color: #718198;
+    color: #ffff00;
+}
+QToolButton[c64KeyboardDropdown="true"]:pressed,
+QTabBar QToolButton#ScrollLeftButton:pressed,
+QTabBar QToolButton#ScrollRightButton:pressed {
+    background-color: #27313e;
+    border-color: #455164;
+}
+QToolButton[c64KeyboardDropdown="true"]:focus {
+    border-color: #4f91cf;
+}
+QToolButton[c64KeyboardDropdown="true"]:disabled,
+QTabBar QToolButton#ScrollLeftButton:disabled,
+QTabBar QToolButton#ScrollRightButton:disabled {
+    color: #7d8490;
+    background-color: #292f39;
+    border-color: #3e4653;
+}
 QToolButton#document_tab_close_button {
     background-color: #475365;
     border: 1px solid #66758a;
@@ -133123,6 +133270,9 @@ QToolButton#document_tab_close_button:hover {
     background-color: #b23b3b;
     border-color: #e06a6a;
 }
+/* Stage 743: C64 hardware panel group titles, dark theme only. */
+QWidget#c64_assembler_hardware_properties QGroupBox,
+QWidget#c64_assembler_hardware_properties QGroupBox::title,
 QGroupBox#dbase_program_file_info_group,
 QGroupBox#dbase_program_file_info_group::title {
     color: #ffffff;
@@ -133135,6 +133285,17 @@ QFrame#status_cursor_panel {
 }
 """
 
+            if "left" in arrows and "right" in arrows:
+                stylesheet += """
+QTabBar QToolButton#ScrollLeftButton::left-arrow,
+QTabBar QToolButton#ScrollRightButton::left-arrow {
+    image: url("%(left)s"); width: 14px; height: 14px;
+}
+QTabBar QToolButton#ScrollLeftButton::right-arrow,
+QTabBar QToolButton#ScrollRightButton::right-arrow {
+    image: url("%(right)s"); width: 14px; height: 14px;
+}
+""" % arrows
             return stylesheet
 
         # Liefert eine explizite Palette fuer modale Meldungsdialoge.
@@ -135850,10 +136011,16 @@ border: 2px solid #2a69aa;
             self.log(f"Assembler gespeichert: {target}")
             return True
 
-        def _save_editor_document_parts(self, document: DocumentEditor) -> bool:
+        @staticmethod
+        def _explicit_c64_source_save(document: DocumentEditor) -> bool:
+            return (isinstance(document, DocumentEditor)
+                    and document.is_c64_assembler_source
+                    and not document.raw_editor.isReadOnly())
+
+        def _save_editor_document_parts(self, document: DocumentEditor, *, force_source=False) -> bool:
             """Quelltext/Hex und manuell bearbeitetes ASM getrennt sichern."""
             needs_source = bool(
-                document.source_is_modified
+                force_source or document.source_is_modified
                 or document.path is None and document.generated_assembly_editor.document().isModified()
                 or getattr(document, "_is_new_c64_project_file", False)
                 or getattr(document, "_dbase_module_needs_save_as", False)
@@ -135872,6 +136039,7 @@ border: 2px solid #2a69aa;
         def save_all_open_documents(
             self, *, save_project_if_open: bool = False, quiet: bool = False,
             additional_failures=(), additional_saved: int = 0,
+            force_current_source: bool = False,
         ) -> bool:
             """Zentrale Sicherung ALLER geöffneten, geänderten Editoren.
 
@@ -135910,13 +136078,16 @@ border: 2px solid #2a69aa;
                 for document in documents:
                     if not isinstance(document, DocumentEditor):
                         continue
-                    if (not document.is_modified
+                    force_source = (force_current_source and document is selected
+                                    and self._explicit_c64_source_save(document))
+                    if (not force_source and not document.is_modified
                             and not getattr(document, "_is_new_c64_project_file", False)
                             and not getattr(document, "_dbase_module_needs_save_as", False)):
                         continue
                     label = str(document.path or document.display_name)
                     before = len(failed)
-                    perform(label, lambda doc=document: self._save_editor_document_parts(doc))
+                    perform(label, lambda doc=document, force=force_source:
+                            self._save_editor_document_parts(doc, force_source=force))
                     if len(failed) != before and first_failed_document is None:
                         first_failed_document = document
 
@@ -136003,7 +136174,8 @@ border: 2px solid #2a69aa;
             document = self.current_document()
             if document is None:
                 return False
-            return self._save_editor_document_parts(document)
+            return self._save_editor_document_parts(
+                document, force_source=self._explicit_c64_source_save(document))
 
         def save_current_document_as(self) -> bool:
             installer_dock = getattr(self, "software_installer_dock", None)
@@ -136203,6 +136375,9 @@ border: 2px solid #2a69aa;
                 )
                 return False
 
+            # Capture before the write and before any post-save GUI callbacks.
+            assembler_text = (document.raw_editor.toPlainText()
+                              if document.is_c64_assembler_source else None)
             try:
                 if save_disassembly_source:
                     data = document.text_for_saving(
@@ -136281,7 +136456,9 @@ border: 2px solid #2a69aa;
                     document.hex_editor.set_data(data, modified=False)
                 finally:
                     document._syncing_views = False
-            document.update_syntax_highlighting()
+            # An ordinary ASM save must not reinitialize the source editor.
+            if assembler_text is None or previous_path != document.path:
+                document.update_syntax_highlighting()
             if document.source_language() == "basic":
                 _show_keyboard, _profile = (
                     self._project_c64_screen_keyboard_configuration()
@@ -136293,13 +136470,21 @@ border: 2px solid #2a69aa;
                 document.set_basic_screen_keyboard_visible(
                     _show_keyboard, notify=True
                 )
-            self._apply_document_theme(document)
+            if assembler_text is None or previous_path != document.path:
+                self._apply_document_theme(document)
             if previous_path != document.path:
                 document.invalidate_assembly_result("Dateipfad geändert")
-            document.mark_saved()
+            if assembler_text is not None:
+                document.mark_saved(assembler_text=assembler_text, assembler_data=data)
+            else:
+                document.mark_saved()
             self._update_document_tab(document)
             self.log(f"Datei gespeichert: {document.path}")
-            self.statusBar().showMessage(f"Gespeichert: {document.path}")
+            if assembler_text is not None and document.source_is_modified:
+                self.log(f"Weitere ungespeicherte Änderungen: {document.path}")
+                self.statusBar().showMessage(f"Gespeichert (weitere Änderungen offen): {document.path}")
+            else:
+                self.statusBar().showMessage(f"Gespeichert: {document.path}")
             if program_item is not None:
                 # Stage 710: Ctrl+S without a rename also changes disk metadata.
                 info_timer = getattr(self, "_dbase_program_file_info_timer", None)
@@ -136335,6 +136520,9 @@ border: 2px solid #2a69aa;
                     "PROLOG",
                     "Datei wurde gespeichert",
                 )
+            # Close/save-all must not discard text entered after the snapshot.
+            if assembler_text is not None and document.source_is_modified:
+                return False
             return True
 
         @staticmethod
@@ -142471,7 +142659,7 @@ border: 2px solid #2a69aa;
             if int(self.width()) > width_before > 0:
                 self.resize(width_before, self.height())
             # Stage 212: Der benutzerdefinierte Snap darf die Projektspalte
-            # ebenfalls niemals breiter als 1/4 des Hauptfensters machen.
+            # ebenfalls niemals breiter als 1/2 des Hauptfensters machen.
             self._enforce_project_information_dock_width()
             QTimer.singleShot(0, self._enforce_project_information_dock_width)
             return True
@@ -142724,7 +142912,7 @@ border: 2px solid #2a69aa;
             tab = QWidget(parent)
             tab.setObjectName("project_panel_tab")
             layout = QVBoxLayout(tab)
-            layout.setContentsMargins(6, 6, 6, 6)
+            layout.setContentsMargins(4, 4, 4, 4)
             layout.setSpacing(6)
 
             path_layout = QHBoxLayout()
@@ -142806,7 +142994,7 @@ border: 2px solid #2a69aa;
             # Project names are editable both directly and through the folder-icon
             # text dialog. Cancel never touches the input field.
             project_names_grid = QGridLayout(self.project_names_scroll_content)
-            project_names_grid.setContentsMargins(6, 5, 6, 5)
+            project_names_grid.setContentsMargins(4, 3, 4, 3)
             project_names_grid.setHorizontalSpacing(5)
             project_names_grid.setVerticalSpacing(3)
             self.project_name_edits = {}
@@ -146316,7 +146504,7 @@ border: 2px solid #2a69aa;
                             _descriptor[_name] = _dock_area[_name]
                     self._apply_primary_side_dock_sizes(_descriptor)
             # Stage 212: gespeicherte Separatorpositionen dürfen das
-            # Projekt/Informationen-Dock ebenfalls nicht über 1/4 aufziehen.
+            # Projekt/Informationen-Dock ebenfalls nicht über 1/2 aufziehen.
             self._enforce_project_information_dock_width()
 
         def _restore_project_view_state(self, entries) -> bool:
@@ -146392,7 +146580,7 @@ border: 2px solid #2a69aa;
             if getattr(self, "document_tabs", None) is not None:
                 self.document_tabs.updateGeometry()
             # Stage 212: Auch projektgespeicherte ViewStates werden auf die
-            # 1/4-Regel normalisiert, inklusive spätem Qt-Layoutpass.
+            # 1/2-Regel normalisiert, inklusive spätem Qt-Layoutpass.
             self._enforce_project_information_dock_width()
             QTimer.singleShot(0, self._enforce_project_information_dock_width)
             self.log("Projekt-Ansicht wiederhergestellt")
@@ -151540,7 +151728,7 @@ QFileDialog QComboBox QAbstractItemView {
             return max(1, int(self.width()) // divisor)
 
         def _enforce_project_information_dock_width(self) -> None:
-            """Projekt/Informationen seitlich auf höchstens 1/4 begrenzen.
+            """Projekt/Informationen seitlich auf höchstens 1/2 begrenzen.
 
             Floating-Fenster bleiben frei resizebar. Beim Andocken wird sowohl
             maximumWidth gesetzt als auch ein eventuell aus einem alten
@@ -151562,7 +151750,7 @@ QFileDialog QComboBox QAbstractItemView {
 
             limit = self._project_information_dock_width_limit()
             # Der frühere feste Mindestwert 360 px konnte bei schmaleren
-            # Hauptfenstern größer als 1/4 sein und damit die Begrenzung
+            # Hauptfenstern größer als 1/2 sein und damit die Begrenzung
             # aushebeln. Die Dock-Inhalte dürfen daher horizontal schrumpfen.
             if dock.minimumWidth() != 0:
                 dock.setMinimumWidth(0)
@@ -151868,7 +152056,7 @@ QFileDialog QComboBox QAbstractItemView {
                 Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea
             )
             # Stage 212: kein fester 360-px-Mindestwert mehr. Bei einem
-            # Hauptfenster < 1440 px würde er bereits die 1/4-Regel verletzen.
+            # Hauptfenster < 720 px würde er bereits die 1/2-Regel verletzen.
             self.right_dock.setMinimumWidth(0)
 
             container = QWidget(self.right_dock)
@@ -152372,6 +152560,23 @@ QFileDialog QComboBox QAbstractItemView {
             return True
 
         def eventFilter(self, watched, event):
+            # Stage 731: reserve Ctrl+S inside the active C64 source page,
+            # including the hardware panel and its spinboxes. Use precisely
+            # the same action as the toolbar, without an extra QAction.
+            if (event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
+                    and event.key() == Qt.Key_S
+                    and event.modifiers() == Qt.ControlModifier
+                    and isinstance(watched, QWidget)
+                    and watched.window() is self):
+                tabs = getattr(self, "document_tabs", None)
+                active = tabs.currentWidget() if tabs is not None else None
+                if (self._explicit_c64_source_save(active)
+                        and (watched is active.source_page
+                             or active.source_page.isAncestorOf(watched))):
+                    event.accept()
+                    if event.type() == QEvent.KeyPress and not event.isAutoRepeat():
+                        self._save_file_contextual()
+                    return True
             # Stage 483: Qt zeigt fuer normale QLineEdit-Eingabefelder noch
             # Undo/Redo/Cut/Copy/Paste/Delete/Select All auf Englisch an.
             # Das Qt-Standardmenue liefert die bereits verdrahteten Aktionen

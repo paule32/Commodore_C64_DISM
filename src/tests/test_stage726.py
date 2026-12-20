@@ -100,14 +100,15 @@ def test_qt_panel():
     panel = create_hardware_panel(editor, [(str(i),'#777777') for i in range(16)])
     panel.resize(800, 280); panel.show(); app.processEvents()
     tree = panel.findChild(QTreeWidget)
-    assert [tree.topLevelItem(i).text(0) for i in range(6)] == ['Bildschirm','Tastatur','Maus','Diskette','Kasette','Speicher']
+    assert [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())] == ['Programm','Bildschirm','Tastatur','Maus','Diskette','Kasette','Speicher']
     assert panel.findChild(QSplitter).orientation() == Qt.Horizontal
-    radios = panel.findChildren(QRadioButton); assert len(radios) == 16
+    foreground_group = panel.findChild(QGroupBox, "c64_assembler_foreground_colors")
+    radios = foreground_group.findChildren(QRadioButton); assert len(radios) == 16
     panel.findChild(QRadioButton,'c64_assembler_color_7').click()
     button = panel.findChild(QPushButton,'c64_assembler_foreground_set'); button.click()
     assert 'lda #$07' in editor.toPlainText() and editor.toPlainText().endswith('rts')
     editor.undo(); assert editor.toPlainText() == '.nostub\n* = $c000\nrts'
-    tree.setCurrentItem(tree.topLevelItem(1)); assert panel.findChild(QGroupBox).isHidden() and button.isHidden()
-    tree.setCurrentItem(tree.topLevelItem(0).child(0).child(0)); assert not button.isHidden()
+    tree.setCurrentItem(tree.topLevelItem(2)); assert not foreground_group.isVisible() and not button.isVisible()
+    tree.setCurrentItem(tree.topLevelItem(1).child(1).child(0)); assert button.isVisible()
     editor.setReadOnly(True); button.click(); assert editor.toPlainText() == '.nostub\n* = $c000\nrts'
     panel.close(); editor.close()
