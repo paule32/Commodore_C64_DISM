@@ -4,6 +4,7 @@ from dataclasses import replace
 from agent_0001_core import _category
 from agent_0002_dictionary import Entry, norm, unknown_id
 from agent_0002_semantic import canonical
+from agent_0002_logic import SHAPE_PATTERNS
 
 FALLBACK = {'Fragewort':'fragewort','Artikel':'artikel','Pronomen':'pronomen',
             'Präposition':'praeposition','Verb':'verb','Nomen / Wort':'nomen','Satzzeichen':'zeichen'}
@@ -18,6 +19,11 @@ def classify(word, dictionary):
     if e:
         # Known synonym/word form, but no invented morphological attributes.
         return Entry(unknown_id(low,e.pos),word,e.lemma,e.pos,concept=e.concept or e.lemma)
+    # Missing geometric nouns (e.g. raute) are known from the explicit
+    # geometry lexicon, using the existing collision-free fallback ID space.
+    # No persistent dictionary entry or existing word ID is changed.
+    if base in SHAPE_PATTERNS:
+        return Entry(unknown_id(low,'nomen'),word,base,'nomen',concept=base)
     pos = 'zahl' if word.isdigit() else FALLBACK.get(_category(word),'unbekannt')
     return Entry(unknown_id(low,pos),word,low,pos,concept=base)
 

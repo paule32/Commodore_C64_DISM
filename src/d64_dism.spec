@@ -28,6 +28,7 @@ external_root_items = (
     (ROOT / "locales"   , "locales"),
     
     (ROOT / "data/agent_0001_example.json", "data/agent_0001_example.json"),
+    (ROOT / "data/mathjax", "data/mathjax"),
     (ROOT / "data/agent_0002_geometrie.pl", "data/agent_0002_geometrie.pl"),
     (ROOT / "data/agent_0003_testbild.png", "data/agent_0003_testbild.png"),
 

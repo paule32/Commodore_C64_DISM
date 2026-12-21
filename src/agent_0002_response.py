@@ -7,3 +7,4 @@ class Decision:
     score: float = 0.
     mode: str = 'keine'
     detail: str = ''
+    measures: object = None

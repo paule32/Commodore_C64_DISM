@@ -28,22 +28,31 @@ class Entry:
     tense: str = ''
     concept: str = ''
 
+def dictionary_sources(root):
+    root = Path(root)
+    grammar = root/'grammar'/'syntax.pl'
+    if not grammar.exists():
+        grammar = SEED/'grammar'/'syntax.pl'
+    files = {p.name:p for p in (SEED/'dictionary').glob('*.pl') if p.name!='user.pl'}
+    files.update({p.name:p for p in (root/'dictionary').glob('*.pl')})
+    return grammar, *sorted(files.values())
+
+
 class Dictionary:
     def __init__(self, root):
         self.root = Path(root) / 'dictionary'
         self.entries = {}
         self.roles = {}
-        grammar = self.root.parent/'grammar'/'syntax.pl'
-        if not grammar.exists(): grammar = SEED/'grammar'/'syntax.pl'
+        grammar, *paths = dictionary_sources(root)
         clauses, queries = parse_prolog(grammar.read_text(encoding='utf8'), filename=str(grammar))
         if queries: raise TrainingError('Grammatikdatei darf keine Abfragen enthalten.')
         for c in clauses:
             if not c.body and c.head.value=='satzrolle' and len(c.head.args)==2 and all(a.kind=='string' for a in c.head.args):
                 self.roles[c.head.args[0].value]=c.head.args[1].value
-        ids = set()
-        paths={p.name:p for p in (SEED/'dictionary').glob('*.pl') if p.name!='user.pl'}
-        paths.update({p.name:p for p in self.root.glob('*.pl')})
-        for path in sorted(paths.values()):
+        # Stage 764: distinguish ID ranges, duplicate IDs and duplicate words.
+        ids = {}
+        sources = {}
+        for path in paths:
             clauses, queries = parse_prolog(path.read_text(encoding='utf-8'), filename=str(path))
             if queries:
                 raise TrainingError('Wörterbuch darf keine Abfragen enthalten.')
@@ -53,9 +62,26 @@ class Dictionary:
                     raise TrainingError(f'Ungültiger Wörterbucheintrag: {path.name}')
                 e = Entry(int(h.args[0].value), *(a.value for a in h.args[1:]))
                 k = norm(e.word)
-                if e.id in ids or k in self.entries or e.pos not in BASES or not BASES[e.pos] < e.id < BASES[e.pos]+10000000:
-                    raise TrainingError(f'Doppelte oder ungültige Wort-ID: {e.word}')
-                ids.add(e.id); self.entries[k] = e
+                location = f'{path.name}:{h.line}'
+                if e.pos not in BASES:
+                    raise TrainingError(f'{location}: Unbekannte Wortart {e.pos!r} für {e.word!r}.')
+                base = BASES[e.pos]
+                if not base < e.id < base + 10000000:
+                    raise TrainingError(
+                        f'{location}: Ungültige Wort-ID {e.id} für {e.word!r} '
+                        f'({e.pos}); erlaubt: {base + 1} bis {base + 9999999}.')
+                if e.id in ids:
+                    other, origin = ids[e.id]
+                    raise TrainingError(
+                        f'{location}: Doppelte Wort-ID {e.id} für {e.word!r}; '
+                        f'bereits für {other!r} in {origin} vergeben.')
+                if k in self.entries:
+                    raise TrainingError(
+                        f'{location}: Doppeltes Wort {e.word!r}; '
+                        f'bereits mit ID {self.entries[k].id} in {sources[k]} vorhanden.')
+                ids[e.id] = (e.word, location)
+                sources[k] = location
+                self.entries[k] = e
     def get(self, word):
         return self.entries.get(norm(word))
     def add(self, word, lemma, pos, concept='', genus='', number='', case='', tense=''):

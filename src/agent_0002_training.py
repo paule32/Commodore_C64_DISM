@@ -17,6 +17,7 @@ import re
 import tempfile
 import unicodedata
 
+from agent_0002_cache import MemoryCache, ResidentKnowledge
 from agent_0001_data import application_directory
 from agent_0002_semantic import canonical, profile, similarity
 from d64prolog import KnowledgePredicate, PrologKnowledgeBase, PrologCompilerError, parse_prolog, PrologTerm
@@ -197,6 +198,17 @@ class TrainingStore:
     def __init__(self, data_dir=None):
         self.data_dir = Path(data_dir) if data_dir is not None else application_directory() / 'data'
 
+        self.cache = MemoryCache()
+
+    def engine(self):
+        # Lazy import keeps the plain Prolog fallback usable without NumPy.
+        from agent_0002_hybrid import Hybrid
+        from agent_0002_dictionary import dictionary_sources
+        from agent_0002_ontology import ontology_path
+        root = self.data_dir / '0002'
+        return self.cache.files('engine', (*dictionary_sources(root), ontology_path(root)),
+                                lambda: Hybrid(self))
+
     @staticmethod
     def _category(category):
         if category not in CATEGORY_IDS:
@@ -221,6 +233,10 @@ class TrainingStore:
         if not path.exists():
             self._write_examples(category, [])
             return []
+        return list(self.cache.files(('examples', category), [path],
+                                     lambda: tuple(self._read_examples(path))))
+
+    def _read_examples(self, path):
         raw = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(raw, dict) or raw.get('version') != 1 or not isinstance(raw.get('examples'), list):
             raise TrainingError(f'Ungültiges JSON-Schema: {path.name}')
@@ -243,6 +259,8 @@ class TrainingStore:
         if added:
             entries.append(text)
         self._write_examples(category, entries)
+        self.cache.files(('examples', category), [self.examples_path(category)],
+                         lambda: tuple(entries), refresh=True)
         return added
 
     def ensure_main(self, category):
@@ -299,14 +317,20 @@ class TrainingStore:
             raise TrainingError('Der interne Prolog-Resolver konnte den Trainingssatz nicht beweisen.')
         replaced = path.exists()
         _atomic_write(path, source)
+        self.load_knowledge(category, refresh=True)
         return TrainingResult(path, total, replaced)
 
     def _knowledge_files(self, category):
         main = self.ensure_main(category)
+        self.cache.files(('main', category), [main], lambda: self._validate_main(main))
+        return [main, *(path for path in sorted(main.parent.glob('wissen_*.pl'))
+                        if _TRAINING_NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink())]
+
+    @staticmethod
+    def _validate_main(main):
         clauses, queries = parse_prolog(main.read_text(encoding='utf-8-sig'), filename=str(main))
         if queries:
             raise TrainingError('Im Kategorie-Hauptcode sind keine interaktiven Abfragen erlaubt.')
-        files = []
         declarations = 0
         for clause in clauses:
             head = clause.head
@@ -314,28 +338,28 @@ class TrainingStore:
                 declarations += 1
                 if clause.body or len(head.args) != 1 or head.args[0].kind != 'string' or head.args[0].value != 'wissen_*.pl':
                     raise TrainingError('Ungültige lokale Prolog-Dateiliste.')
-                files.extend(path for path in sorted(main.parent.glob('wissen_*.pl'))
-                             if _TRAINING_NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink())
         if declarations != 1:
             raise TrainingError('Im Kategorie-Hauptcode muss genau eine lokale Dateiliste stehen.')
-        return [main, *dict.fromkeys(files)]
 
-    def load_knowledge(self, category):
-        return PrologKnowledgeBase.from_files(self._knowledge_files(category))
+    def load_knowledge(self, category, *, refresh=False):
+        paths = self._knowledge_files(category)
+        return self.cache.files(('knowledge', category), paths,
+                                lambda: ResidentKnowledge.from_files(paths), refresh=refresh)
 
     @staticmethod
     def _answers(kb, key):
         result = kb.query(KnowledgePredicate('antwort', 2), [PrologTerm('string', key)])
         return result.alternatives
 
-    def find_answer(self, category, question):
+    def find_answer(self, category, question, *, kb=None):
         if not question.strip():
             return AnswerMatch()
         question = normalize_text(question)
         key = question_key(question)
         if not key:
             return AnswerMatch()
-        kb = self.load_knowledge(category)
+        if kb is None:
+            kb = self.load_knowledge(category)
         exact = self._answers(kb, key)
         originals = {question_key(c.head.args[0].value): c.head.args[0].value
                      for c in kb.clauses if not c.body and c.head.kind == 'compound'

@@ -11,10 +11,20 @@ import unicodedata
 
 # Small explicit lexicon; no broad compound splitting or arbitrary stemming.
 _GROUPS = (
+    ('würfel', 'würfels', 'würfeln', 'wuerfel', 'wuerfels', 'wuerfeln'),
+    ('quader', 'quaders', 'quadern'),
+    ('kugel', 'kugeln'),
+    ('zylinder', 'zylinders', 'zylindern', 'kreiszylinder', 'kreiszylinders', 'kreiszylindern'),
+    ('kegel', 'kegels', 'kegeln', 'kreiskegel', 'kreiskegels', 'kreiskegeln'),
+    ('pyramide', 'pyramiden'),
     ('rechteck', 'rechtecke', 'rechtecken', 'rechtecks', 'rechteckes'),
     ('quadrat', 'quadrate', 'quadraten', 'quadrats', 'quadrates'),
     ('dreieck', 'dreiecke', 'dreiecken', 'dreiecks', 'dreieckes'),
     ('kreis', 'kreise', 'kreisen', 'kreises'),
+    ('ellipse', 'ellipsen'),
+    ('trapez', 'trapeze', 'trapezen', 'trapezes'),
+    ('raute', 'rauten'),
+    ('parallelogramm', 'parallelogramme', 'parallelogrammen', 'parallelogramms', 'parallelogrammes'),
     ('viereck', 'vierecke', 'vierecken', 'vierecks'),
     ('fläche', 'flächen', 'flächeninhalt', 'flächeninhalte', 'flächeninhalts'),
     ('umfang', 'umfanges', 'umfangs'),

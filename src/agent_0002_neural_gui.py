@@ -4,7 +4,6 @@ from PyQt5.QtCore import QThread, pyqtSignal
 from PyQt5.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QPlainTextEdit,
     QLineEdit,QComboBox,QPushButton,QLabel,QSpinBox,QMessageBox,QTabWidget,QWidget,
     QTableWidget,QTableWidgetItem,QAbstractItemView)
-from agent_0002_hybrid import Hybrid
 from agent_0002_dictionary import BASES
 from agent_0002_prolog import Facts
 
@@ -13,12 +12,12 @@ class TrainWorker(QThread):
     def __init__(self,store,category,epochs,parent):
         super().__init__(parent);self.store=store;self.category=category;self.epochs=epochs
     def run(self):
-        try:self.result.emit(Hybrid(self.store).train(self.category,self.epochs))
+        try:self.result.emit(self.store.engine().train(self.category,self.epochs))
         except Exception as e:self.error.emit(str(e))
 
 class NeuralDialog(QDialog):
     def __init__(self,store,category,text,reference='',parent=None):
-        super().__init__(parent);self.store=store;self.category=category;self.engine=Hybrid(store);self.worker=None
+        super().__init__(parent);self.store=store;self.category=category;self.engine=store.engine();self.worker=None
         self.setWindowTitle('Agent 0002 – Neuro-Prolog-Training');self.resize(720,650)
         root=QVBoxLayout(self);root.addWidget(QLabel('Kategorie: '+category,self))
         self.tabs=QTabWidget(self);root.addWidget(self.tabs)

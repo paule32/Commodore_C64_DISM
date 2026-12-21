@@ -5,23 +5,32 @@ import hashlib,json,os,tempfile
 import numpy as np
 from agent_0002_training import (_atomic_write,normalize_text,question_key,TrainingError,
     _weight_values,MIN_WEIGHT,AMBIGUITY_MARGIN)
-from agent_0002_dictionary import Dictionary
+from agent_0002_cache import MemoryCache, version
+from agent_0002_dictionary import Dictionary, dictionary_sources
 from agent_0002_parser import parse_sentence
 from agent_0002_ontology import Ontology
 from agent_0002_embeddings import Embeddings,train_embeddings,DIM
 from agent_0002_inference import features,determine,compatible,eligible
 from agent_0002_neural import Network
 from agent_0002_prolog import Facts
+from agent_0002_calculation import calculate_geometry
 from agent_0002_response import Decision
+from agent_0002_units import answer_conversion
 
 class Hybrid:
     def __init__(self,store):
         self.store=store;self.root=store.data_dir/'0002'
-        self.dictionary=Dictionary(self.root);self.ontology=Ontology(self.root)
+        self.dictionary=store.cache.files('dictionary',dictionary_sources(self.root),lambda: Dictionary(self.root))
+        self.ontology=Ontology(self.root)
+        self.cache=MemoryCache()
     def analyze(self,text):return parse_sentence(text,self.dictionary)
     def path(self,cat,name):return self.root/'neural'/self.store._category(cat)/name
     def pairs(self,cat):
         p=self.path(cat,'training.json')
+        pairs=self.cache.files(('pairs',cat),[p],lambda: self._read_pairs(p))
+        return [r.copy() for r in pairs]
+    @staticmethod
+    def _read_pairs(p):
         if not p.exists():return []
         d=json.loads(p.read_text(encoding='utf8'))
         if not isinstance(d,dict):raise TrainingError('Ungültige Trainingsdatei.')
@@ -60,7 +69,9 @@ class Hybrid:
         accuracy=float(np.mean((net.predict(x)>=.5)==y))
         return dict(pairs=len(y),loss_before=before,loss_after=after,accuracy=accuracy)
     def model(self,cat,pairs):
-        try:return self._load_model(cat,pairs)
+        try:
+            revision=(version(self.path(cat,'model.npz')),len(self.dictionary.entries),pairs)
+            return self.cache.get(('model',cat),revision,lambda: self._load_model(cat,pairs))
         except (OSError,ValueError,KeyError,TypeError,EOFError) as exc:
             raise TrainingError('Neuronales Modell nicht lesbar: '+str(exc)) from exc
     def _load_model(self,cat,pairs):
@@ -71,25 +82,38 @@ class Hybrid:
             params=[d[f'p{i}'] for i in range(6)];vocab=d['vocab'].tolist();v=d['vectors']
             if [x.shape for x in params]!=[(8,12),(12,),(12,6),(6,),(6,1),(1,)] or v.shape!=(len(vocab),DIM) or not all(np.isfinite(x).all() for x in [*params,v]):raise TrainingError('Ungültige Modelldatei.')
             return Network(params),Embeddings(vocab,v)
-    def candidates(self,cat):
-        kb=self.store.load_knowledge(cat);originals={question_key(c.head.args[0].value):c.head.args[0].value for c in kb.clauses if not c.body and c.head.value=='trainingsfrage' and len(c.head.args)==1 and c.head.args[0].kind=='string'}
+    def candidates(self,cat,kb=None):
+        if kb is None:kb=self.store.load_knowledge(cat)
+        originals={question_key(c.head.args[0].value):c.head.args[0].value for c in kb.clauses if not c.body and c.head.value=='trainingsfrage' and len(c.head.args)==1 and c.head.args[0].kind=='string'}
         for c in kb.clauses:
             h=c.head
             if c.body or h.value!='training' or len(h.args)!=3 or h.args[0].kind!='string' or h.args[1].kind!='string':continue
             key=h.args[0].value
             yield kb,key,originals.get(key,key),sum(_weight_values(h.args[2]))>=MIN_WEIGHT
     def decide(self,cat,text):
+        conversion=answer_conversion(text)
+        if conversion is not None:return conversion
         q=self.analyze(text);key=question_key(text);pairs=self.pairs(cat)
         labels={}
         for p in pairs:
             left,right=question_key(p['question']),question_key(p['reference'])
             if left==key:labels[right]=p['label']
             elif right==key:labels[left]=p['label']
-        old=self.store.find_answer(cat,text)
+        kb=self.store.load_knowledge(cat)
+        old=self.store.find_answer(cat,text,kb=kb)
         # Exact knowledge is authoritative; negative feedback applies only to matching references.
         if old.mode=='exakt':return Decision(old.answers,old.question,old.score,old.mode)
+        # Numeric geometry must not be superseded by fuzzy or neural retrieval
+        # of an answer involving different measures.
+        if cat in ('mathe','mathe_grund'):
+            calculation=calculate_geometry(text,self.store.data_dir)
+            if calculation is not None:
+                return Decision((calculation.answer,), '', 1. if calculation.success else 0.,
+                                ('zeichnung' if calculation.measures and not calculation.measures.target
+                                 else 'berechnet' if calculation.success else 'berechnungsfehler'),
+                                calculation.detail, calculation.measures)
         explicit=[];ranked=[];net,emb=self.model(cat,pairs)
-        for kb,k,ref,valid in self.candidates(cat):
+        for kb,k,ref,valid in self.candidates(cat,kb):
             if k==key: return Decision(detail='Exakter Datensatz vorhanden, aber nicht gültig.')
             if not valid:continue
             if labels.get(k)==0:continue

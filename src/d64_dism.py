@@ -124867,28 +124867,44 @@ border-radius: 7px;}}"""
             message: str,
             operation,
             completed=None,
+            *,
+            delay_ms: int = 0,
+            still_running=None,
         ) -> bool:
-            """Zeigt einen Vorspann und führt anschließend eine GUI-Aktion aus.
+            """Start a GUI operation. A delayed prelude requires a live Qt event loop."""
+            if (getattr(self, "_operation_prelude", None) is not None
+                    or getattr(self, "_operation_prelude_pending", False)):
+                return False
 
-            Für spätere Aufgaben wiederverwendbar. Der lange GUI-Vorgang
-            startet erst nach einem Event-Loop-Durchlauf (nicht im showEvent).
-            Das Fenster wird auch im Fehlerfall sicher geschlossen.
-            """
-            if getattr(self, "_operation_prelude", None) is not None:
-                return False  # Doppelaufrufe während laufendem Öffnen vermeiden
+            prelude = None
+            timer = None
 
-            prelude = D64OperationPreludeDialog(
-                self, title, message,
-                dark=bool(getattr(self, "dark_mode_enabled", True)),
-            )
-            self._operation_prelude = prelude
-            prelude.show()  # show(), NICHT exec_(): der Event-Loop darf nicht blockieren
+            def show_prelude():
+                nonlocal prelude
+                if still_running is not None and not still_running():
+                    return
+                dialog = D64OperationPreludeDialog(
+                    self, title, message,
+                    dark=bool(getattr(self, "dark_mode_enabled", True)),
+                )
+                # The worker may finish while Qt prepares the GIF.
+                if still_running is not None and not still_running():
+                    dialog.deleteLater()
+                    return
+                prelude = dialog
+                self._operation_prelude = dialog
+                dialog.show()
 
             def finish_prelude():
+                if timer is not None:
+                    timer.stop()
+                    timer.deleteLater()
+                    self._operation_prelude_pending = False
                 if getattr(self, "_operation_prelude", None) is prelude:
                     self._operation_prelude = None
-                prelude.hide()
-                prelude.deleteLater()
+                if prelude is not None:
+                    prelude.hide()
+                    prelude.deleteLater()
 
             def perform_operation():
                 ok = False
@@ -124900,6 +124916,8 @@ border-radius: 7px;}}"""
                 self._operation_prelude_executing = True
                 try:
                     # Alle QGraphicsScene-/QDockWidget-Zugriffe bleiben im GUI-Thread.
+                    if timer is not None:
+                        timer.start(delay_ms)
                     ok = bool(operation())
                     if ok and completed is not None:
                         completed()
@@ -124909,16 +124927,25 @@ border-radius: 7px;}}"""
                     self._operation_prelude_executing = False
                     # WFM-Dock wird bereits von operation() eingeblendet.
                     # Den Vorspann erst im nächsten Paint-Zyklus entfernen.
-                    if ok and failure is None:
+                    if timer is None and ok and failure is None:
                         QTimer.singleShot(40, finish_prelude)
                     else:
                         finish_prelude()
                 if failure is not None:
                     self.show_error("Vorgang fehlgeschlagen", str(failure))
 
-            # Kurze Anzeigepause nur zum ersten Zeichnen des Vorspanns.
-            # Kein processEvents() innerhalb lang laufender UI-Operationen.
-            QTimer.singleShot(40, perform_operation)
+            if delay_ms > 0:
+                # Reserve the slot immediately, but never start a movie for a fast job.
+                timer = QTimer(self)
+                timer.setSingleShot(True)
+                timer.setTimerType(Qt.PreciseTimer)
+                timer.timeout.connect(show_prelude)
+                self._operation_prelude_pending = True
+                QTimer.singleShot(0, perform_operation)
+            else:
+                show_prelude()
+                # Allow the immediate prelude to paint before GUI work starts.
+                QTimer.singleShot(40, perform_operation)
             return True
 
         def open_project_wfm_with_prelude(self, path: Path) -> bool:
@@ -133227,6 +133254,61 @@ QToolButton#project_open_button:disabled {
     background-color: #252c37;
     border-color: #3d4755;
 }
+/* Stage 763: dialogs also need an explicit surface, not just a palette.
+   Native Qt widget styles may otherwise draw a light gray dialog. */
+QDialog, QMessageBox, QInputDialog, QFileDialog, QColorDialog, QFontDialog {
+    background-color: #202630;
+    color: #ebeef2;
+}
+QDialog QLabel, QDialog QCheckBox, QDialog QRadioButton,
+QDialog QGroupBox, QDialog QGroupBox::title {
+    color: #ebeef2;
+    background-color: transparent;
+}
+QDialog QLabel:disabled, QDialog QCheckBox:disabled,
+QDialog QRadioButton:disabled, QDialog QGroupBox:disabled {
+    color: #a0a9b5;
+}
+QDialog QDialogButtonBox {
+    background-color: transparent;
+}
+QDialog QTextEdit, QDialog QPlainTextEdit, QDialog QTextBrowser,
+QDialog QAbstractItemView {
+    background-color: #161b23;
+    alternate-background-color: #28303b;
+    color: #ebeef2;
+    selection-background-color: #2a69aa;
+    selection-color: #ffffff;
+    border: 1px solid #536072;
+}
+QDialog QHeaderView::section {
+    background-color: #293241;
+    color: #ebeef2;
+    border: 1px solid #536072;
+    padding: 3px;
+}
+QDialog QToolButton {
+    background-color: #343e4d;
+    color: #f0f2f5;
+    border: 1px solid #596779;
+    border-radius: 3px;
+    padding: 3px;
+}
+QDialog QToolButton:hover { background-color: #414d5f; }
+QDialog QToolButton:pressed { background-color: #27313e; }
+QDialog QToolButton:disabled {
+    background-color: #292f39;
+    color: #a0a9b5;
+}
+QDialog QPushButton:default, QDialog QPushButton:focus,
+QDialog QToolButton:focus {
+    border-color: #4f91cf;
+}
+QMessageBox QPushButton {
+    min-width: 78px;
+    padding: 5px 10px;
+}
+QMessageBox QLabel { color: #ffffff; background-color: transparent; }
 /* Stage 737: native QTabBar overflow controls and C64 text-arrow buttons. */
 QToolButton[c64KeyboardDropdown="true"],
 QTabBar QToolButton#ScrollLeftButton,
