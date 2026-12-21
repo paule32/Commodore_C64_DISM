@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "pairs": [
+    {
+      "question": "Wie tief Auto",
+      "reference": "Wie tief liegt das Auto?",
+      "label": 1
+    },
+    {
+      "question": "Wie tief ist der PKW?",
+      "reference": "Wie tief liegt das Auto?",
+      "label": 1
+    },
+    {
+      "question": "Wie hoch ist das Auto?",
+      "reference": "Wie tief liegt das Auto?",
+      "label": 0
+    },
+    {
+      "question": "Wie tief Wasser",
+      "reference": "Wie tief liegt das Auto?",
+      "label": 0
+    }
+  ]
+}

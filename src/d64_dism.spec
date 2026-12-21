@@ -121,6 +121,11 @@ hiddenimports = [
     "PyQt5.QtWebEngineWidgets",
     "PyQt5.QtWebEngineCore",
     "PyQt5.QtWebEngine",
+    "agent_0002_training",
+    "agent_0002_semantic",
+    "agent_0002_hybrid",
+    "agent_0002_neural_gui",
+    "numpy",
     
     # ---------------------------------------------------------------------------------
     # Stage ASM 22: pyodbc is imported optionally at runtime. Listing Windows
@@ -226,3 +231,22 @@ for source, relative_target in external_root_items:
 character_rom = ROOT / "data" / "chargen-01.bin"
 if character_rom.is_file():
     _copy_external_root_item(character_rom, "data/chargen-01.bin")
+
+
+# Stage 749: seed Agent 0002 files without replacing previously trained data.
+# Do not mirror this directory using _copy_external_root_item (which deletes it).
+for source in sorted((ROOT / "data").glob("agent_0002_*.json")):
+    target = bundle_root / "data" / source.name
+    if not target.exists():
+        _copy_external_root_item(source, "data/" + source.name)
+for source in sorted((ROOT / "data" / "0002").rglob("*.pl")):
+    relative = source.relative_to(ROOT).as_posix()
+    if not (bundle_root / relative).exists():
+        _copy_external_root_item(source, relative)
+
+# Stage 762: seed neural demonstration data, never replace local feedback/models.
+for pattern in ("training.json", "model.npz"):
+    for source in sorted((ROOT / "data" / "0002" / "neural").rglob(pattern)):
+        relative = source.relative_to(ROOT).as_posix()
+        if not (bundle_root / relative).exists():
+            _copy_external_root_item(source, relative)

@@ -1,0 +1,44 @@
+% ID, Wort, Lemma, Wortart, Genus, Numerus, Kasus, Tempus, Konzept
+% Fragepronomen, Frageadverbien und W-Präpositionaladverbien; auch einzelne umgangssprachliche Formen.
+% Referenz: https://grammis.ids-mannheim.de/terminologie/682 und https://grammis.ids-mannheim.de/terminologie/369
+% Kollisionen: inwiefern (adverb), inwieweit (adverb), weswegen (adverb), wobei (konjunktion), wodurch (adverb), wogegen (adverb), womit (adverb), wonach (adverb), worauf (adverb), woraufhin (adverb), woraus (adverb), worin (adverb), worum (adverb), worüber (adverb), wozu (adverb)
+wort(100000001, "wo", "wo", "fragewort", "", "", "", "", "wo").
+wort(100000002, "wie", "wie", "fragewort", "", "", "", "", "wie").
+wort(100000003, "wann", "wann", "fragewort", "", "", "", "", "wann").
+wort(100000004, "warum", "warum", "fragewort", "", "", "", "", "warum").
+wort(100000005, "was", "was", "fragewort", "", "", "", "", "was").
+wort(100000006, "welche", "welche", "fragewort", "", "", "", "", "welche").
+wort(100000007, "welchem", "welchem", "fragewort", "", "", "", "", "welchem").
+wort(100000008, "welchen", "welchen", "fragewort", "", "", "", "", "welchen").
+wort(100000009, "welcher", "welcher", "fragewort", "", "", "", "", "welcher").
+wort(100000010, "welches", "welches", "fragewort", "", "", "", "", "welches").
+wort(100000011, "wem", "wem", "fragewort", "", "", "", "", "wem").
+wort(100000012, "wen", "wen", "fragewort", "", "", "", "", "wen").
+wort(100000013, "wer", "wer", "fragewort", "", "", "", "", "wer").
+wort(100000014, "weshalb", "weshalb", "fragewort", "", "", "", "", "weshalb").
+wort(100000015, "wessen", "wessen", "fragewort", "", "", "", "", "wessen").
+wort(100000016, "wie-viel", "wie-viel", "fragewort", "", "", "", "", "wie-viel").
+wort(100000017, "wieso", "wieso", "fragewort", "", "", "", "", "wieso").
+wort(100000018, "wieviel", "wieviel", "fragewort", "", "", "", "", "wieviel").
+wort(100000019, "woher", "woher", "fragewort", "", "", "", "", "woher").
+wort(100000020, "wohin", "wohin", "fragewort", "", "", "", "", "wohin").
+wort(100000021, "welch", "welch", "fragewort", "", "", "", "", "welch").
+wort(100000022, "wessentwegen", "wessentwegen", "fragewort", "", "", "", "", "wessentwegen").
+wort(100000023, "woran", "woran", "fragewort", "", "", "", "", "woran").
+wort(100000024, "wofür", "wofür", "fragewort", "", "", "", "", "wofür").
+wort(100000025, "wohinter", "wohinter", "fragewort", "", "", "", "", "wohinter").
+wort(100000026, "woneben", "woneben", "fragewort", "", "", "", "", "woneben").
+wort(100000027, "worunter", "worunter", "fragewort", "", "", "", "", "worunter").
+wort(100000028, "wovon", "wovon", "fragewort", "", "", "", "", "wovon").
+wort(100000029, "wovor", "wovor", "fragewort", "", "", "", "", "wovor").
+wort(100000030, "wozwischen", "wozwischen", "fragewort", "", "", "", "", "wozwischen").
+wort(100000031, "wievielte", "wievielte", "fragewort", "", "", "", "", "wievielte").
+wort(100000032, "wievieltem", "wievielte", "fragewort", "", "", "", "", "wievielte").
+wort(100000033, "wievielten", "wievielte", "fragewort", "", "", "", "", "wievielte").
+wort(100000034, "wievielter", "wievielte", "fragewort", "", "", "", "", "wievielte").
+wort(100000035, "wievieltes", "wievielte", "fragewort", "", "", "", "", "wievielte").
+wort(100000036, "wodran", "wodran", "fragewort", "", "", "", "", "wodran").
+wort(100000037, "wodrauf", "wodrauf", "fragewort", "", "", "", "", "wodrauf").
+wort(100000038, "wodrin", "wodrin", "fragewort", "", "", "", "", "wodrin").
+wort(100000039, "wodrüber", "wodrüber", "fragewort", "", "", "", "", "wodrüber").
+wort(100000040, "wodrunter", "wodrunter", "fragewort", "", "", "", "", "wodrunter").

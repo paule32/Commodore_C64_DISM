@@ -45,7 +45,7 @@ class GermanImageRecognitionWidget(GermanAssociationWidget):
     """Agent 0002 kompatibel; Bild und Wortabfragen statt Vektorbeispiel."""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, training_enabled=False)
         self.setObjectName('agent_0003_recognition_widget')
         self._image_bgr = None
         self._image_path = None

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "examples": [
+    {
+      "text": "Was ist ein Kreis?"
+    },
+    {
+      "text": "Wie sieht ein Kreis aus?"
+    },
+    {
+      "text": "Zeige mir ein Dreieck"
+    },
+    {
+      "text": "Was ist ein Rechteck?"
+    }
+  ]
+}

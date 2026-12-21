@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "pairs": [
+    {
+      "question": "Erkläre Rechteck.",
+      "reference": "Was ist ein Rechteck?",
+      "label": 1
+    },
+    {
+      "question": "Was versteht man unter einem Rechteck?",
+      "reference": "Was ist ein Rechteck?",
+      "label": 1
+    },
+    {
+      "question": "Was ist ein Quadrat?",
+      "reference": "Was ist ein Rechteck?",
+      "label": 0
+    },
+    {
+      "question": "Was ist ein Dreieck?",
+      "reference": "Was ist ein Rechteck?",
+      "label": 0
+    }
+  ]
+}
