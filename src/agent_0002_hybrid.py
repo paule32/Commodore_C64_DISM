@@ -102,7 +102,8 @@ class Hybrid:
         kb=self.store.load_knowledge(cat)
         old=self.store.find_answer(cat,text,kb=kb)
         # Exact knowledge is authoritative; negative feedback applies only to matching references.
-        if old.mode=='exakt':return Decision(old.answers,old.question,old.score,old.mode)
+        if old.mode in ('exakt', 'logisch'):
+            return Decision(old.answers, old.question, old.score, old.mode, old.detail)
         # Numeric geometry must not be superseded by fuzzy or neural retrieval
         # of an answer involving different measures.
         if cat in ('mathe','mathe_grund'):

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from PyQt5.QtCore import Qt, QPointF, QRect, QRectF, QSize, QThread, QEventLoop, QUrl
 from html import escape
-from agent_0002_mathjax import answer_html, mathjax_head, MATHJAX_DIR
+from agent_0002_mathjax import answer_html, mathjax_head, MATHJAX_DIR, WEB_SCROLLBAR_CSS
 import re
 from PyQt5.QtGui import QColor, QFont, QPainter, QPen, QPolygonF, QBrush, QPalette, QPainterPath, QRadialGradient, QLinearGradient
 from PyQt5.QtWidgets import (
@@ -30,7 +30,6 @@ from agent_0002_training import (CATEGORIES, TrainingStore, TrainingError,
 from d64prolog import PrologCompilerError
 
 
-_WEB_SCROLLBAR_CSS = '::-webkit-scrollbar{width:14px;height:14px;background:#000080;}\n::-webkit-scrollbar-track{background:#000080;}\n::-webkit-scrollbar-thumb{background:#244a9b;border:1px solid #5878ba;border-radius:2px;min-height:24px;min-width:24px;}\n::-webkit-scrollbar-thumb:hover{background:#315bb0;}\n::-webkit-scrollbar-corner{background:#000080;}\n::-webkit-scrollbar-button{display:none;}\n::-webkit-scrollbar-button:single-button:vertical:decrement{display:block;width:14px;height:14px;background:#10185f url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2214%22%20height%3D%2214%22%3E%3Cpolygon%20fill%3D%22%23ffe600%22%20points%3D%227%2C3%203%2C10%2011%2C10%22%2F%3E%3C%2Fsvg%3E") center no-repeat;border:1px solid #33458d;}\n::-webkit-scrollbar-button:single-button:vertical:increment{display:block;width:14px;height:14px;background:#10185f url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2214%22%20height%3D%2214%22%3E%3Cpolygon%20fill%3D%22%23ffe600%22%20points%3D%223%2C4%2011%2C4%207%2C11%22%2F%3E%3C%2Fsvg%3E") center no-repeat;border:1px solid #33458d;}\n::-webkit-scrollbar-button:single-button:horizontal:decrement{display:block;width:14px;height:14px;background:#10185f url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2214%22%20height%3D%2214%22%3E%3Cpolygon%20fill%3D%22%23ffe600%22%20points%3D%223%2C7%2010%2C3%2010%2C11%22%2F%3E%3C%2Fsvg%3E") center no-repeat;border:1px solid #33458d;}\n::-webkit-scrollbar-button:single-button:horizontal:increment{display:block;width:14px;height:14px;background:#10185f url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2214%22%20height%3D%2214%22%3E%3Cpolygon%20fill%3D%22%23ffe600%22%20points%3D%224%2C3%2011%2C7%204%2C11%22%2F%3E%3C%2Fsvg%3E") center no-repeat;border:1px solid #33458d;}\n'
 
 _ANSWER_TITLE = "Antwort aus der Prolog-Wissensbasis:"
 
@@ -91,7 +90,7 @@ class _KnowledgeView(QScrollArea):
                 "text-decoration:underline;margin:0 0 8px;}"
                 "hr{border:0;border-top:1px solid #666666;margin:12px 0 8px;}"
                 "p.search-details{color:#aaaaaa;margin-top:0;}"
-                + _WEB_SCROLLBAR_CSS + "</style></head><body>"
+                + WEB_SCROLLBAR_CSS + "</style></head><body>"
                 + warning + heading + "<p>" + (answer_html(text) if title == _ANSWER_TITLE else escape(text))
                 + "</p>" + details + "</body></html>")
         if self.web_engine_error is None:
@@ -648,10 +647,15 @@ class GermanAssociationWidget(QWidget):
     def _refresh_examples(self, keep=None):
         category = self.category_combo.currentData()
         examples = self.training_store.load_examples(category)
+        suggestions = ()
         if category in ("mathe_grund", "mathe"):
+            suggestions = NEW_GEOMETRY_EXAMPLES + SOLID_EXAMPLES + CALCULATION_EXAMPLES
+        elif category == "informatik_allgemein":
+            suggestions = ("Was ist RAM?", "Wofür steht CPU?", "Was ist eine GPU?",
+                           "Was bedeutet HDD?", "Was ist eine SSD?")
+        if suggestions:
             seen = {example_key(q) for q in examples}
-            examples = list(examples) + [q for q in NEW_GEOMETRY_EXAMPLES + SOLID_EXAMPLES + CALCULATION_EXAMPLES
-                                         if example_key(q) not in seen]
+            examples = list(examples) + [q for q in suggestions if example_key(q) not in seen]
         old = self.example_combo.blockSignals(True)
         try:
             self.example_combo.clear()

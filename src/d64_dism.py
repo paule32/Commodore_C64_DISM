@@ -367,6 +367,42 @@ from rotation_matrix_fact               import RotationMatrixFactWidget         
 from multiplication_matrix_fact         import MultiplicationMatrixFactWidget       # Stage 422: Matrix-Multiplikation
 from matrix_multiplication_panel        import MatrixMultiplicationPanel          # Stage 570: interaktive Matrizen
 from number_sets_fact                   import NumberSetsFactWidget                 # Stage 425: Zahlen-Mengen
+from number_patterns_fact               import NUMBER_PATTERNS, pattern_html
+from greek_alphabet_fact                import greek_alphabet_html
+from math_symbols_fact                  import math_symbols_html
+from math_constants_fact                import math_constants_html
+from physical_constants_fact            import physical_constants_html
+from physical_quantities_fact           import physical_quantities_html
+from physical_units_fact                import physical_units_html
+from si_prefixes_fact                   import si_prefixes_html
+from binary_prefixes_fact               import binary_prefixes_html
+from number_systems_fact                import number_systems_html
+from number_conversions_fact            import number_conversions_html
+from number_arithmetic_fact             import number_arithmetic_html
+from bit_operations_fact                import bit_operations_html
+from boolean_algebra_fact               import boolean_algebra_html
+from truth_tables_fact                  import truth_tables_html
+from logic_gates_fact                   import logic_gates_html
+from flipflops_fact                     import flipflops_html
+from shift_registers_fact               import shift_registers_html
+from counters_fact                      import counters_html
+from multiplexers_fact                  import multiplexers_html
+from demultiplexers_fact                import demultiplexers_html
+from encoders_fact                      import encoders_html
+from decoders_fact                      import decoders_html
+from adders_fact                        import adders_html
+from subtractors_fact                   import subtractors_html
+from multipliers_fact                   import multipliers_html
+from dividers_fact                      import dividers_html
+from comparators_fact                   import comparators_html
+from alu_fact                           import alu_html
+from fpu_fact                           import fpu_html
+from cpu_fact                           import cpu_html
+from gpu_fact                           import gpu_html
+from npu_fact                           import npu_html
+from knowledge_tree                     import build_knowledge_tree, NEW_FACT_PAGES, new_fact_html
+from formula_facts                      import math_formulas_html, physical_formulas_html
+from agent_0002_mathjax                 import MATHJAX_DIR
 from roman_numerals_fact                import RomanNumeralsFactWidget              # Stage 442: römische Zahlentafel als Qt-Text
 from trigonometry_right_triangle_fact   import TrigonometryRightTriangleFactWidget  # Stage 426: Rechtwinkliges Dreieck
 from d64_about_dialog                   import D64AboutDialog                       # Stage 437: gemeinsame gerahmte Über-Dialoge
@@ -104784,7 +104820,7 @@ QToolButton:hover {{ background: {selection}; }}"""
             self.info_browser.setOpenExternalLinks(False)
             self.info_browser.setHtml(
                 '<h3>Cantor – Diagonal Argument</h3>'
-                '<p>Unter Fakten → Cantor → Diagonal Argument kann eine diagonale '
+                '<p>Unter Fakten → Grundwissen → Allgemein → Cantor Diagonal Argument kann eine diagonale '
                 'Nummerierung von Paaren natürlicher Zahlen berechnet werden. '
                 'Verwendet wird π(r,c)=((r+c)(r+c+1))/2+c.</p>'
                 '<h3>Pascal Dreieck</h3>'
@@ -104797,7 +104833,7 @@ QToolButton:hover {{ background: {selection}; }}"""
                 'mit dezenten Diagonalstrichen die flachen Diagonalsummen als Fibonacci-Zahlen. '
                 'Eine SpinBox von 1 bis 1000 berechnet F(n) per Binetscher Formel.</p>'
                 '<h3>Primzahlen</h3>'
-                '<p>Unter Fakten → Zahlen → Primzahlen steht ein 16- bis 16284-Bit-Prime-Solver '
+                '<p>Unter Fakten → Grundwissen → Mathematik → Algebra → Primzahlen steht ein 16- bis 16284-Bit-Prime-Solver '
                 'mit modularer Vorsiebung, parallelen Tests und Filtern für Zwillinge bis Achtlinge '
                 'zur Verfügung. Gefundene Werte können zusätzlich in eine größenbegrenzte Logdatei '
                 'geschrieben werden.</p>'
@@ -104954,6 +104990,9 @@ QToolButton:hover {{ background: {selection}; }}"""
                 self.math_amazing_widget, 'math_amazing_scroll_area'
             )
             self.math_amazing_widget.setMinimumSize(720, 830)
+            # Stage 776: Erst beim ersten Aufruf eine gemeinsame Webansicht anlegen.
+            self.math_web_view = None
+            self.math_web_key = None
             # Stage 368: Das Fractions-Widget muss bereits vor dem ersten
             # set_dark_mode()-Aufruf existieren (vgl. Stage-367-Korrektur).
             self.fraction_help_widget = FractionHelpWidget()
@@ -105039,322 +105078,65 @@ QToolButton:hover {{ background: {selection}; }}"""
             splitter.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
             splitter.setStretchFactor(0, 0)
             splitter.setStretchFactor(1, 1)
-            splitter.setSizes([290, 1000])
-
             self._populate_facts_tree()
             self._populate_games_tree()
             self.set_dark_mode(True)
 
+            # Auch lange Blatttitel beim Öffnen zeigen. Der Splitter bleibt frei beweglich.
+            metrics = self.facts_tree.fontMetrics()
+            tree_width = 290
+            for item in self._fact_items.values():
+                depth, ancestor = 0, item.parent()
+                while ancestor is not None:
+                    depth += 1
+                    ancestor = ancestor.parent()
+                text_width = metrics.horizontalAdvance(item.text(0))
+                tree_width = max(tree_width, text_width +
+                                 (depth + 1) * self.facts_tree.indentation() + 64)
+            self.left_tabs.setMaximumWidth(max(self.left_tabs.maximumWidth(), tree_width))
+            splitter.setSizes([min(400, tree_width), 1000])
+            self.facts_tree.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+            self.facts_tree.header().setStretchLastSection(False)
+            self.facts_tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+
         def _populate_facts_tree(self) -> None:
+            # Stage 810: Ein gemeinsamer Grundwissen-Baum mit fünf Fachgebieten.
             self.facts_tree.clear()
             self._fact_items = {}
-
-            grundwissen = QTreeWidgetItem(['Grundwissen'])
-            grundwissen_font = grundwissen.font(0)
-            grundwissen_font.setBold(True)
-            grundwissen.setFont(0, grundwissen_font)
-            grundwissen.setFlags(grundwissen.flags() & ~Qt.ItemIsSelectable)
-            self.facts_tree.addTopLevelItem(grundwissen)
-
-            rules = QTreeWidgetItem(['Rechengesetze'])
-            rules_font = rules.font(0)
-            rules_font.setBold(True)
-            rules.setFont(0, rules_font)
-            rules.setFlags(rules.flags() & ~Qt.ItemIsSelectable)
-            number_sets = QTreeWidgetItem(['Zahlen-Mengen'])
-            number_sets.setData(0, Qt.UserRole, 'number_sets')
-            number_sets.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-            number_sets.setFlags(number_sets.flags() | Qt.ItemNeverHasChildren)
-            grundwissen.addChild(number_sets)
-            self._fact_items['number_sets'] = number_sets
-
-            grundwissen.addChild(rules)
-            for key, title in (
-                ('basic_arithmetic', 'Grundrechen-Arten'),
-                ('divisibility_rules', 'Teilbarkeit'),
-                ('powers_rules', 'Potenzen'),
-            ):
-                item = QTreeWidgetItem([title])
-                item.setData(0, Qt.UserRole, key)
-                rules.addChild(item)
-                self._fact_items[key] = item
-                if key == 'basic_arithmetic':
-                    item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-                    item.setFlags(item.flags() | Qt.ItemNeverHasChildren)
-                    for topic_key, topic_title in (
-                        ('order_of_operations', 'Punkt-vor-Strich-Rechnung'),
-                        ('sign_rules', 'Vorzeichen-Regeln'),
-                    ):
-                        topic = QTreeWidgetItem([topic_title])
-                        topic.setData(0, Qt.UserRole, topic_key)
-                        topic.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-                        topic.setFlags(topic.flags() | Qt.ItemNeverHasChildren)
-                        rules.addChild(topic)
-                        self._fact_items[topic_key] = topic
-
-            # Wurzel-Gesetze direkt unter Potenzen als gleichrangiges Blatt.
-            root_item = QTreeWidgetItem(['Wurzel-Gesetze'])
-            root_item.setData(0, Qt.UserRole, 'root_rules')
-            root_item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-            root_item.setFlags(root_item.flags() | Qt.ItemNeverHasChildren)
-            rules.addChild(root_item)
-            self._fact_items['root_rules'] = root_item
-
-            for law_key, law_title in (
-                ('law_commutative', 'Kommutativ-Gesetz'),
-                ('law_associative_add', 'Assoziativ-Gesetz Addition'),
-                ('law_associative_multiply', 'Assoziativ-Geset Multiplikation'),
-                ('law_distributive', 'Distributiv-Gesetz'),
-            ):
-                # Stage 371: Das Gesetz ist ein BLATT neben "Potenzen", kein
-                # aufklappbarer Zwischenknoten. In Qt5 explizit beide Hinweise
-                # setzen, damit auch Tree-Styles keinen leeren Expander zeigen.
-                law_item = QTreeWidgetItem([law_title])
-                law_item.setData(0, Qt.UserRole, law_key)
-                law_item.setChildIndicatorPolicy(
-                    QTreeWidgetItem.DontShowIndicatorWhenChildless
-                )
-                law_item.setFlags(law_item.flags() | Qt.ItemNeverHasChildren)
-                rules.addChild(law_item)
-                self._fact_items[law_key] = law_item
-
-            # Stage 368: Das Blatt Teilbarkeit erhaelt eine Hierarchie
-            # fuer die Bruch-Merkblaetter; die vorhandenen Rechengesetze
-            # und die anderen Mathematik-Seiten bleiben unveraendert.
-            teilbarkeit = self._fact_items['divisibility_rules']
-            brueche = QTreeWidgetItem(['Brüche'])
-            brueche.setData(0, Qt.UserRole, 'fraction_overview')
-            teilbarkeit.addChild(brueche)
-            self._fact_items['fraction_overview'] = brueche
-            for fraction_key, fraction_name in (
-                ('fraction_add', 'Brüche addieren'),
-                ('fraction_subtract', 'Brüche subtrahieren'),
-                ('fraction_multiply', 'Brüche multiplizieren'),
-                ('fraction_divide', 'Brüche dividieren'),
-            ):
-                fraction_item = QTreeWidgetItem([fraction_name])
-                fraction_item.setData(0, Qt.UserRole, fraction_key)
-                brueche.addChild(fraction_item)
-                self._fact_items[fraction_key] = fraction_item
-            teilbarkeit.setExpanded(True)
-            brueche.setExpanded(True)
-            rules.setExpanded(True)
-
-            algebra = QTreeWidgetItem(['Algebra'])
-            algebra_font = algebra.font(0)
-            algebra_font.setBold(True)
-            algebra.setFont(0, algebra_font)
-            algebra.setFlags(algebra.flags() & ~Qt.ItemIsSelectable)
-            grundwissen.addChild(algebra)
-            interest = QTreeWidgetItem(['Zinsrechnung'])
-            interest.setData(0, Qt.UserRole, 'interest_calculation')
-            algebra.addChild(interest)
-            algebra.setExpanded(True)
-            self._fact_items['interest_calculation'] = interest
-
-            geometry = QTreeWidgetItem(['Geometrie'])
-            geometry_font = geometry.font(0)
-            geometry_font.setBold(True)
-            geometry.setFont(0, geometry_font)
-            geometry.setFlags(geometry.flags() & ~Qt.ItemIsSelectable)
-            grundwissen.addChild(geometry)
-            geometry.setExpanded(True)
-
-            flaechen = QTreeWidgetItem(['Flächen'])
-            flaechen_font = flaechen.font(0)
-            flaechen_font.setBold(True)
-            flaechen.setFont(0, flaechen_font)
-            flaechen.setFlags(flaechen.flags() & ~Qt.ItemIsSelectable)
-            geometry.addChild(flaechen)
-            for key, spec in AreaFactWidget.FACTS.items():
-                item = QTreeWidgetItem([spec['title']])
-                item.setData(0, Qt.UserRole, key)
-                flaechen.addChild(item)
-                self._fact_items[key] = item
-            flaechen.setExpanded(False)
-
-            volume = QTreeWidgetItem(['Volumen'])
-            volume_font = volume.font(0)
-            volume_font.setBold(True)
-            volume.setFont(0, volume_font)
-            volume.setFlags(volume.flags() & ~Qt.ItemIsSelectable)
-            geometry.addChild(volume)
-            grundwissen.setExpanded(True)
-
-            volume_entries = [
-                ('volume_cube', 'Würfel'),
-                ('volume_rectangular', 'Rechteck'),
-                ('volume_cylinder', 'Zylinder'),
-                ('volume_sphere', 'Kugel'),
-                ('volume_hemisphere', 'Kugelschnitt'),
-                ('volume_ellipsoid', 'Ellipse'),
-                ('volume_cone', 'Kegel'),
-                ('volume_frustum', 'Kegelstumpf'),
-                ('volume_square_pyramid', 'Quadratische Pyramide'),
-                ('volume_rectangular_pyramid', 'Rechteckige Pyramide'),
-                ('volume_triangular_prism', 'Dreieckiges Prisma'),
-            ]
-            for key, title in volume_entries:
-                item = QTreeWidgetItem([title])
-                item.setData(0, Qt.UserRole, key)
-                volume.addChild(item)
-                self._fact_items[key] = item
-            volume.setExpanded(False)
-
-            # Stage 374/426: weitere Grundwissen-Kategorie nach Benutzervorgabe.
-            trigometrie = QTreeWidgetItem(['Trigometrie'])
-            trigometrie_font = trigometrie.font(0)
-            trigometrie_font.setBold(True)
-            trigometrie.setFont(0, trigometrie_font)
-            trigometrie.setFlags(trigometrie.flags() & ~Qt.ItemIsSelectable)
-            grundwissen.addChild(trigometrie)
-
-            right_triangle_item = QTreeWidgetItem(['Rechtwinkliges Dreieck'])
-            right_triangle_item.setData(0, Qt.UserRole, 'trigonometry_right_triangle')
-            right_triangle_item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-            right_triangle_item.setFlags(right_triangle_item.flags() | Qt.ItemNeverHasChildren)
-            trigometrie.addChild(right_triangle_item)
-            self._fact_items['trigonometry_right_triangle'] = right_triangle_item
-            trigometrie.setExpanded(True)
-
-            # Stage 374: Matrizen als eigener Hauptknoten neben Grundwissen.
-            matrices = QTreeWidgetItem(['Matrizen'])
-            matrices_font = matrices.font(0)
-            matrices_font.setBold(True)
-            matrices.setFont(0, matrices_font)
-            matrices.setFlags(matrices.flags() & ~Qt.ItemIsSelectable)
-            self.facts_tree.addTopLevelItem(matrices)
-            # Stage 421: bisherige 38 Matrixarten unverändert unter "Arten von . . .".
-            matrix_types_group = QTreeWidgetItem(['Arten von . . .'])
-            group_font = matrix_types_group.font(0)
-            group_font.setBold(True)
-            matrix_types_group.setFont(0, group_font)
-            matrix_types_group.setFlags(matrix_types_group.flags() & ~Qt.ItemIsSelectable)
-            matrices.addChild(matrix_types_group)
-            for matrix_key, matrix_title, _description, _example in BasicMathRulesFactWidget.MATRIX_TYPES:
-                matrix_item = QTreeWidgetItem([matrix_title])
-                matrix_item.setData(0, Qt.UserRole, matrix_key)
-                matrix_item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-                matrix_item.setFlags(matrix_item.flags() | Qt.ItemNeverHasChildren)
-                matrix_types_group.addChild(matrix_item)
-                self._fact_items[matrix_key] = matrix_item
-            matrix_types_group.setExpanded(False)
-
-            matrix_calculation_group = QTreeWidgetItem(['Rechnen mit . . .'])
-            calc_font = matrix_calculation_group.font(0)
-            calc_font.setBold(True)
-            matrix_calculation_group.setFont(0, calc_font)
-            matrix_calculation_group.setFlags(matrix_calculation_group.flags() & ~Qt.ItemIsSelectable)
-            matrices.addChild(matrix_calculation_group)
-            multiplication_item = QTreeWidgetItem(['Multiplikation'])
-            multiplication_item.setData(0, Qt.UserRole, 'matrix_multiplication')
-            multiplication_item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-            multiplication_item.setFlags(multiplication_item.flags() | Qt.ItemNeverHasChildren)
-            matrix_calculation_group.addChild(multiplication_item)
-            self._fact_items['matrix_multiplication'] = multiplication_item
-            rotation_item = QTreeWidgetItem(['Verschieben 3-D'])
-            rotation_item.setData(0, Qt.UserRole, 'matrix_rotation')
-            rotation_item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-            rotation_item.setFlags(rotation_item.flags() | Qt.ItemNeverHasChildren)
-            matrix_calculation_group.addChild(rotation_item)
-            self._fact_items['matrix_rotation'] = rotation_item
-            matrix_calculation_group.setExpanded(True)
-            matrices.setExpanded(True)
-
-            zahlen = QTreeWidgetItem(['Zahlen'])
-            zahlen_font = zahlen.font(0)
-            zahlen_font.setBold(True)
-            zahlen.setFont(0, zahlen_font)
-            zahlen.setFlags(zahlen.flags() & ~Qt.ItemIsSelectable)
-            self.facts_tree.addTopLevelItem(zahlen)
-
-            # Stage 442: kopierbare römische Zahlentafel nach der Referenz.
-            roman_item = QTreeWidgetItem(['Römische . . .'])
-            roman_item.setData(0, Qt.UserRole, 'roman_numerals')
-            roman_item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-            roman_item.setFlags(roman_item.flags() | Qt.ItemNeverHasChildren)
-            zahlen.addChild(roman_item)
-            self._fact_items['roman_numerals'] = roman_item
-
-            # Stage 374: Platzhalter-Kategorie; Lernseite folgt separat.
-            wahrscheinlichkeit = QTreeWidgetItem(['Wahrscheinlichkeit'])
-            wahrscheinlichkeit.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-            wahrscheinlichkeit.setFlags((wahrscheinlichkeit.flags() | Qt.ItemNeverHasChildren) & ~Qt.ItemIsSelectable)
-            zahlen.addChild(wahrscheinlichkeit)
-
-            primzahlen = QTreeWidgetItem(['Primzahlen'])
-            primzahlen.setData(0, Qt.UserRole, 'prime_numbers')
-            zahlen.addChild(primzahlen)
-            zahlen.setExpanded(True)
-            self._fact_items['prime_numbers'] = primzahlen
-
-            # Stage 383: Zahlen -> Lustiges zu Mathe -> 37.
-            lustiges = QTreeWidgetItem(['Lustiges zu Mathe'])
-            lustiges_font = lustiges.font(0)
-            lustiges_font.setBold(True)
-            lustiges.setFont(0, lustiges_font)
-            lustiges.setFlags(lustiges.flags() & ~Qt.ItemIsSelectable)
-            zahlen.addChild(lustiges)
-            magic_37 = QTreeWidgetItem(['37'])
-            magic_37.setData(0, Qt.UserRole, 'math_magic_37')
-            magic_37.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-            magic_37.setFlags(magic_37.flags() | Qt.ItemNeverHasChildren)
-            lustiges.addChild(magic_37)
-            lustiges.setExpanded(True)
-            self._fact_items['math_magic_37'] = magic_37
-            magic_88 = QTreeWidgetItem(['88'])
-            magic_88.setData(0, Qt.UserRole, 'math_magic_88')
-            magic_88.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-            magic_88.setFlags(magic_88.flags() | Qt.ItemNeverHasChildren)
-            lustiges.addChild(magic_88)
-            self._fact_items['math_magic_88'] = magic_88
-            magic_amazing = QTreeWidgetItem(['Amazing'])
-            magic_amazing.setData(0, Qt.UserRole, 'math_amazing')
-            magic_amazing.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
-            magic_amazing.setFlags(magic_amazing.flags() | Qt.ItemNeverHasChildren)
-            lustiges.addChild(magic_amazing)
-            self._fact_items['math_amazing'] = magic_amazing
-
-            cantor = QTreeWidgetItem(['Cantor'])
-            cantor_font = cantor.font(0)
-            cantor_font.setBold(True)
-            cantor.setFont(0, cantor_font)
-            cantor.setFlags(cantor.flags() & ~Qt.ItemIsSelectable)
-            self.facts_tree.addTopLevelItem(cantor)
-
-            diagonal = QTreeWidgetItem(['Diagonal Argument'])
-            diagonal.setData(0, Qt.UserRole, 'cantor_diagonal_argument')
-            cantor.addChild(diagonal)
-            cantor.setExpanded(True)
-
-            # Stage 144:
-            # Pascal-Dreieck und Fibonacci-Spirale sind eigene Hauptknoten
-            # im Fakten-Baum und keine Kinder von Cantor.
-            pascal = QTreeWidgetItem(['Pascal Dreieck'])
-            pascal.setData(0, Qt.UserRole, 'pascal_triangle')
-            self.facts_tree.addTopLevelItem(pascal)
-
-            fibonacci = QTreeWidgetItem(['Fibonacci Spirale'])
-            fibonacci.setData(0, Qt.UserRole, 'fibonacci_spiral')
-            self.facts_tree.addTopLevelItem(fibonacci)
-
-            self._fact_items['cantor_diagonal_argument'] = diagonal
-            self._fact_items['pascal_triangle'] = pascal
-            self._fact_items['fibonacci_spiral'] = fibonacci
+            root = build_knowledge_tree(AreaFactWidget.FACTS,
+                                        BasicMathRulesFactWidget.MATRIX_TYPES)
             folder_icon = self.facts_tree.style().standardIcon(QStyle.SP_DirClosedIcon)
             leaf_icon = self.facts_tree.style().standardIcon(QStyle.SP_FileIcon)
 
-            def _apply_learning_tree_icons(item):
-                if item is None:
-                    return
-                item.setIcon(0, folder_icon if item.childCount() else leaf_icon)
-                for index in range(item.childCount()):
-                    _apply_learning_tree_icons(item.child(index))
+            def add_node(node, parent=None):
+                item = QTreeWidgetItem([node.title])
+                if parent is None:
+                    self.facts_tree.addTopLevelItem(item)
+                else:
+                    parent.addChild(item)
+                item.setToolTip(0, node.title)
+                item.setIcon(0, folder_icon if node.children else leaf_icon)
+                item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
+                if node.key:
+                    item.setData(0, Qt.UserRole, node.key)
+                    self._fact_items[node.key] = item
+                else:
+                    item.setFlags(item.flags() & ~Qt.ItemIsSelectable)
+                if node.children:
+                    font = item.font(0)
+                    font.setBold(True)
+                    item.setFont(0, font)
+                else:
+                    item.setFlags(item.flags() | Qt.ItemNeverHasChildren)
+                for child in node.children:
+                    add_node(child, item)
+                return item
 
-            for index in range(self.facts_tree.topLevelItemCount()):
-                _apply_learning_tree_icons(self.facts_tree.topLevelItem(index))
-
-            self.facts_tree.setCurrentItem(self._fact_items['area_rectangle'])
+            root_item = add_node(root)
+            root_item.setExpanded(True)
+            # Beim Start die fünf Fachbereiche zeigen; die Unterbäume
+            # werden beim Navigieren geöffnet.
+            self.facts_tree.setCurrentItem(root_item.child(0))
 
         def _populate_games_tree(self) -> None:
             self.games_tree.clear()
@@ -105453,9 +105235,15 @@ QTreeWidget#learning_facts_tree {{
     color: {text};
     border: 1px solid {border};
 }}
+QTreeWidget#learning_facts_tree {{
+    alternate-background-color: {tab_background};
+}}
 QTreeWidget#learning_games_tree::item:selected,
 QTreeWidget#learning_facts_tree::item:selected {{
     background: {hover};
+}}
+QTreeWidget#learning_facts_tree::item:selected {{
+    color: {text};
 }}
 QTextBrowser {{
     background: {background};
@@ -105481,6 +105269,8 @@ QStackedWidget#learning_content_stack {{
             self.math_magic_37_widget.set_dark_mode(enabled)
             self.math_magic_88_widget.set_dark_mode(enabled)
             self.math_amazing_widget.set_dark_mode(enabled)
+            if self.math_web_view is not None:
+                self._render_math_web_fact()
             self.fraction_help_widget.set_dark_mode(enabled)
             self.volume_fact_widget.set_dark_mode(enabled)
             self.area_fact_widget.set_dark_mode(enabled)
@@ -105493,6 +105283,102 @@ QStackedWidget#learning_content_stack {{
             self.iso_metric_widget.set_dark_mode(enabled)
             self.gorilla_parabola_widget.set_dark_mode(enabled)
             self.memory_widget.set_dark_mode(enabled)
+
+        def _render_math_web_fact(self):
+            view = self.math_web_view
+            if view is None:
+                if QT_WEBENGINE_AVAILABLE:
+                    view = QWebEngineView(self.content_stack)
+                    page = QWebEnginePage(view)
+                    view.setPage(page)
+                    settings = page.settings()
+                    settings.setAttribute(QWebEngineSettings.JavascriptEnabled, True)
+                    settings.setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, True)
+                    settings.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, False)
+                else:
+                    view = QTextBrowser(self.content_stack)
+                view.setObjectName('math_web_facts')
+                view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+                self.content_stack.addWidget(view)
+                self.math_web_view = view
+
+            if self.math_web_key in NEW_FACT_PAGES:
+                html = new_fact_html(self.math_web_key, self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'greek_alphabet':
+                html = greek_alphabet_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'math_symbols':
+                html = math_symbols_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'math_constants':
+                html = math_constants_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'math_formulas':
+                html = math_formulas_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'physical_constants':
+                html = physical_constants_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'physical_formulas':
+                html = physical_formulas_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'physical_quantities':
+                html = physical_quantities_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'physical_units':
+                html = physical_units_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'si_prefixes':
+                html = si_prefixes_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'binary_prefixes':
+                html = binary_prefixes_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'number_systems':
+                html = number_systems_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'number_conversions':
+                html = number_conversions_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'number_arithmetic':
+                html = number_arithmetic_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'bit_operations':
+                html = bit_operations_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'boolean_algebra':
+                html = boolean_algebra_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'truth_tables':
+                html = truth_tables_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'logic_gates':
+                html = logic_gates_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'flipflops':
+                html = flipflops_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'shift_registers':
+                html = shift_registers_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'counters':
+                html = counters_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'multiplexers':
+                html = multiplexers_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'demultiplexers':
+                html = demultiplexers_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'encoders':
+                html = encoders_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'decoders':
+                html = decoders_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'adders':
+                html = adders_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'subtractors':
+                html = subtractors_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'multipliers':
+                html = multipliers_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'dividers':
+                html = dividers_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'comparators':
+                html = comparators_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'alu':
+                html = alu_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'fpu':
+                html = fpu_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'cpu':
+                html = cpu_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'gpu':
+                html = gpu_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            elif self.math_web_key == 'npu':
+                html = npu_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            else:
+                html = pattern_html(self.math_web_key, self._dark_mode, QT_WEBENGINE_AVAILABLE)
+            if QT_WEBENGINE_AVAILABLE:
+                view.page().setBackgroundColor(QColor('#151e2b' if self._dark_mode else '#f8f6f1'))
+                view.setHtml(html, QUrl.fromLocalFile(str(MATHJAX_DIR) + '/'))
+            else:
+                view.setHtml(html)
 
         def _find_first_fact_descendant(self, item: QTreeWidgetItem):
             if item is None:
@@ -105526,6 +105412,10 @@ QStackedWidget#learning_content_stack {{
             fact_key = str(fact_key or '').strip()
             item = self._fact_items.get(fact_key)
             if item is not None:
+                ancestor = item.parent()
+                while ancestor is not None:
+                    ancestor.setExpanded(True)
+                    ancestor = ancestor.parent()
                 self.facts_tree.setCurrentItem(item)
                 self.facts_tree.scrollToItem(item)
 
@@ -105554,6 +105444,16 @@ QStackedWidget#learning_content_stack {{
                 self.content_stack.setCurrentWidget(self.math_magic_88_scroll)
             elif fact_key == 'math_amazing':
                 self.content_stack.setCurrentWidget(self.math_amazing_scroll)
+            elif (fact_key in ('greek_alphabet', 'math_symbols', 'math_constants', 'math_formulas',
+                               'physical_constants', 'physical_formulas', 'physical_quantities', 'physical_units',
+                               'si_prefixes', 'binary_prefixes', 'number_systems', 'number_conversions', 'number_arithmetic',
+                               'bit_operations', 'boolean_algebra', 'truth_tables', 'logic_gates', 'flipflops', 'shift_registers',
+                               'counters', 'multiplexers', 'demultiplexers', 'encoders', 'decoders', 'adders', 'subtractors', 'multipliers', 'dividers', 'comparators', 'alu', 'fpu', 'cpu', 'gpu', 'npu')
+                  or fact_key in NUMBER_PATTERNS or fact_key in NEW_FACT_PAGES):
+                if fact_key != self.math_web_key:
+                    self.math_web_key = fact_key
+                    self._render_math_web_fact()
+                self.content_stack.setCurrentWidget(self.math_web_view)
             elif fact_key in (
                 'basic_arithmetic', 'divisibility_rules', 'powers_rules',
                 'law_commutative', 'law_associative_add',

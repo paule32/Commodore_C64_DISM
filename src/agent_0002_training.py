@@ -117,6 +117,7 @@ class AnswerMatch:
     question: str = ''
     score: float = 0.0
     mode: str = 'keine'
+    detail: str = ''
 
 
 def example_key(text: str) -> tuple[str, ...]:
@@ -367,6 +368,15 @@ class TrainingStore:
                      and c.head.args[0].kind == 'string'}
         if exact:
             return AnswerMatch(exact, originals.get(key, question), 1.0, 'exakt')
+        # Exact personal training wins. Use a known abbreviation before fuzzy matching
+        # so that e.g. an HDD question can never return a similar SSD answer.
+        if category == 'informatik_allgemein':
+            from agent_0002_prolog import Facts
+            answers, detail = Facts(self, category).abbreviation(question)
+            if len(answers) == 1:
+                return AnswerMatch(answers, '', 1.0, 'logisch', detail)
+            if answers:
+                return AnswerMatch(mode='mehrdeutig', detail=detail)
         query = profile(question)
         ranked = []
         for clause in kb.clauses:

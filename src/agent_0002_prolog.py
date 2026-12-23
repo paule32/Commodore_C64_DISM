@@ -47,6 +47,37 @@ def geometry_request(text):
 
 
 KEY=re.compile(r'^[a-z0-9_äöüß]{1,120}$')
+_IT_QUESTION = re.compile(
+    r"(?:(?:was ist|was bedeutet|was heisst|wofür steht|wofuer steht|erkläre(?: mir)?|definiere|"
+    r"was versteht man unter|was ist die langform von|wie lautet die langform von) "
+    r"(?:(?:ein|eine|einen|der|die|das|dem|den) )?(?:abkürzung )?)?"
+    r"(?P<term>[\w][\w .(),/-]{0,119}?)[?.]?"
+)
+
+
+class _ComputerFacts(ResidentKnowledge):
+    """Combine the shipped glossary with the user's facts without writing to either."""
+    def __init__(self, paths, glossary):
+        personal = ResidentKnowledge.from_files(paths)
+        supplied = ResidentKnowledge.from_file(glossary)
+        overrides = {c.head.args[0].value for c in personal.clauses
+                     if not c.body and c.head.value == "definition" and len(c.head.args) == 2}
+        clauses = list(personal.clauses)
+        self.terms = {}
+        for clause in supplied.clauses:
+            head = clause.head
+            if head.value == "definition" and head.args[0].value in overrides:
+                continue
+            if head.value == "abkuerzung" and len(head.args) == 3:
+                code, concept, expansion = (a.value for a in head.args)
+                for name in (code, concept, concept.replace("_", " "), expansion):
+                    key = name.casefold()
+                    if self.terms.setdefault(key, concept) != concept:
+                        raise TrainingError("Mehrdeutige Informatik-Abkürzung: " + name)
+            clauses.append(clause)
+        super().__init__(clauses, filename=personal.filename + "; " + str(glossary))
+
+
 class Facts:
     def __init__(self,store,category):
         self.cache=store.cache
@@ -58,8 +89,27 @@ class Facts:
     def load(self, *, refresh=False):
         paths=[self.rules if self.rules.exists() else SEED/'semantics'/'rules.pl']
         if self.path.exists():paths.append(self.path)
+        if self.category == 'informatik_allgemein':
+            source = self.path.with_name('abkuerzungen.pl')
+            if not source.exists():
+                source = SEED / self.category / source.name
+            return self.cache.files(('facts', self.category), [*paths, source],
+                                    lambda: _ComputerFacts(paths, source), refresh=refresh)
         return self.cache.files(('facts',self.category),paths,
                                 lambda: ResidentKnowledge.from_files(paths),refresh=refresh)
+
+    def abbreviation(self, text):
+        if self.category != 'informatik_allgemein':
+            return (), ''
+        match = _IT_QUESTION.fullmatch(' '.join(text.casefold().split()))
+        if not match:
+            return (), ''
+        kb = self.load()
+        concept = kb.terms.get(match['term'].strip())
+        if concept is None:
+            return (), ''
+        return self._query_fact('definition', [concept])
+
     def add(self,kind,entity,prop,value):
         entity=entity.strip().casefold();prop=prop.strip().casefold()
         if kind not in {'definition','eigenschaft'} or not KEY.fullmatch(entity) or (kind=='eigenschaft' and not KEY.fullmatch(prop)) or not value.strip() or len(value)>MAX_ANSWER_LENGTH or '\x00' in value:
@@ -71,6 +121,10 @@ class Facts:
         self.load(refresh=True)
     def query(self,s):
         if s.negative:return (),''
+        if self.category == 'informatik_allgemein':
+            result = self.abbreviation(s.text)
+            if result[0]:
+                return result
         # Full question match also excludes numerical and unrelated modifiers.
         # This handles geometry words absent from (or ambiguous in) the lexicon.
         if self.category in {'mathe','mathe_grund'}:

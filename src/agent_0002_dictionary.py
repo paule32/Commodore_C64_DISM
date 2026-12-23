@@ -35,7 +35,8 @@ def dictionary_sources(root):
         grammar = SEED/'grammar'/'syntax.pl'
     files = {p.name:p for p in (SEED/'dictionary').glob('*.pl') if p.name!='user.pl'}
     files.update({p.name:p for p in (root/'dictionary').glob('*.pl')})
-    return grammar, *sorted(files.values())
+    # Existing custom words retain their IDs when an upgrade supplies the same abbreviation.
+    return grammar, *sorted(files.values(), key=lambda p: (p.name == "informatik_kuerzel.pl", p.name))
 
 
 class Dictionary:
@@ -70,6 +71,9 @@ class Dictionary:
                     raise TrainingError(
                         f'{location}: Ungültige Wort-ID {e.id} für {e.word!r} '
                         f'({e.pos}); erlaubt: {base + 1} bis {base + 9999999}.')
+                if (path.name == "informatik_kuerzel.pl" and k in sources
+                        and sources[k].startswith("user.pl:")):
+                    continue
                 if e.id in ids:
                     other, origin = ids[e.id]
                     raise TrainingError(
