@@ -6,7 +6,7 @@ A Commodore C-64 Disassembler and Disk-Image Information Viewer and de-packer
 ### Download pre-Compiled zip: [Link](https://kallup.net/downloads/packed.zip)
 
 ### [Link](https://www.paypal.com/ncp/payment/CUBXY9QPTPHRU) for a Sponsor Donat
-### [Link](https://kallup.net/downloads) to download a ZIP Archive for ready to run Windows 64-Bit Pro execution binary and all needed DLL file's.
+### [Link](https://kallup.net/downloads/packed.zip) to download a ZIP Archive for ready to run Windows 64-Bit Pro execution binary and all needed DLL file's.
 ---
 
 [STAGES - Deutsch](docs/stages/STAGE393_C64_HEX_BUILD_PETSCII_JSON.md)<br>
