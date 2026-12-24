@@ -3,9 +3,8 @@
 # Commodore_C64_DISM
 A Commodore C64 disassembler, disk-image information viewer, and unpacking tool.
 
-
-### [Sponsor donation](https://www.paypal.com/ncp/payment/CUBXY9QPTPHRU)
-### [Download a ZIP archive](https://kallup.net/downloads) containing a ready-to-run Windows 11 Pro 64-bit executable and the required DLL files.
+### [Sponsor donation](https://kallup.net/admin/paypal.html)
+### [Download a ZIP archive](https://kallup.net/downloads/packed.zip) containing a ready-to-run Windows 11 Pro 64-bit executable and the required DLL files.
 ---
 
 [STAGES - Deutsch](docs/stages/STAGE393_C64_HEX_BUILD_PETSCII_JSON.md)<br>
