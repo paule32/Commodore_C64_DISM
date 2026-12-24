@@ -1,4 +1,4 @@
-"""Wahrheitstabellen für ein und zwei Eingänge im Mathematik-Dock."""
+"""Wahrheitstabellen für ein bis drei Eingänge im Mathematik-Dock."""
 from html import escape
 from itertools import product
 from typing import Callable, NamedTuple
@@ -27,9 +27,7 @@ class TruthTable(NamedTuple):
     def calculation(self):
         args = ', '.join(map(str, self.inputs))
         result = int(self.evaluate(*self.inputs))
-        values = self.expression.replace('A', str(self.inputs[0]))
-        if len(self.inputs) == 2:
-            values = values.replace('B', str(self.inputs[1]))
+        values = self.expression.translate(str.maketrans('ABC'[:len(self.inputs)], ''.join(map(str, self.inputs))))
         step = '' if values == str(result) else f' = {values}'
         return f'Y({args}){step} = {result}'
 
@@ -107,7 +105,7 @@ def logic_formula(text, mathjax):
 
 
 def truth_table_markup(table, formula):
-    headers = ('A', 'B', 'Y') if len(table.inputs) == 2 else ('A', 'Y')
+    headers = tuple('ABC'[:len(table.inputs)]) + ('Y',)
     head = ''.join(f'<th scope="col">{formula(h)}</th>' for h in headers)
     rows = []
     for row in table.rows:
@@ -118,7 +116,7 @@ def truth_table_markup(table, formula):
             f'<thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table>')
 
 
-def truth_tables_html(dark, web=True):
+def truth_tables_html(dark, web=True, *, groups=TABLE_GROUPS):
     scripts = mathjax_head() if web else ''
 
     def formula(text):
@@ -133,13 +131,13 @@ def truth_tables_html(dark, web=True):
 
     controls, rules, sections = [], [], []
     if web:
-        for i, label in enumerate(['Alle'] + [name for name, _ in TABLE_GROUPS]):
+        for i, label in enumerate(['Alle'] + [name for name, _ in groups]):
             checked = ' checked' if i == 0 else ''
             controls.append(f'<input type="radio" name="topic" id="topic{i}"{checked}>'
                             f'<label for="topic{i}">{escape(label)}</label>')
             if i:
                 rules.append(f'#topic{i}:checked ~ section:not(#group{i}) {{ display: none; }}')
-    for i, (name, tables) in enumerate(TABLE_GROUPS, 1):
+    for i, (name, tables) in enumerate(groups, 1):
         content = ''.join(entry(table) for table in tables)
         sections.append(f'<section id="group{i}"><h2>{escape(name)}</h2>{content}</section>')
 
@@ -168,6 +166,7 @@ input:focus + label {{ outline: 1px dotted {accent}; outline-offset: -2px; }}
 {''.join(rules)}
 article {{ display: grid; grid-template-columns: minmax(0, 1fr) minmax(165px, 32%);
            gap: 24px; align-items: center; border-bottom: 1px solid {line}; padding: 16px 0; }}
+.rule, .calculation {{ overflow-x: auto; }}
 .rule {{ margin: 4px 0; font-size: 18px; }}
 .rule, .calculation, strong, td:last-child, th:last-child {{ color: {accent}; }}
 table {{ border-collapse: collapse; table-layout: fixed; width: 100%; }}

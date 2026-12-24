@@ -1,7 +1,10 @@
 """Stage 825 – Zahlensysteme, Rechenverfahren und digitale Darstellungen."""
 from html import escape
-from radix_arithmetic import (Lesson, SUBTOPICS, PAGES as ARITHMETIC_PAGES,
+from radix_arithmetic import (Lesson, SUBTOPICS as ARITHMETIC_TOPICS, PAGES as ARITHMETIC_PAGES,
                               TABLES as ARITHMETIC_TABLES, BLOCKS as ARITHMETIC_BLOCKS)
+
+from radix_conversions import (SUBTOPICS as CONVERSION_TOPICS, PAGES as CONVERSION_PAGES,
+                               TABLES as CONVERSION_TABLES, BLOCKS as CONVERSION_BLOCKS)
 
 from agent_0002_mathjax import WEB_SCROLLBAR_CSS, mathjax_head
 from number_arithmetic_fact import columns, digits, division, numeral, symbol
@@ -579,7 +582,11 @@ for _key, _groups in BLOCKS.items():
     TABLES[_key] = (('Bits', 'Bedeutung'), *_groups)
 
 
-# Stage 826 nutzt denselben MathJax- und QTextBrowser-Renderer.
+# Stage 826/827 – gemeinsame Navigation und Ausgabe für beide Verfahrenszweige.
+SUBTOPICS = {**ARITHMETIC_TOPICS, **CONVERSION_TOPICS}
+PAGES.update(CONVERSION_PAGES)
+TABLES.update(CONVERSION_TABLES)
+BLOCKS.update(CONVERSION_BLOCKS)
 PAGES.update(ARITHMETIC_PAGES)
 TABLES.update(ARITHMETIC_TABLES)
 BLOCKS.update(ARITHMETIC_BLOCKS)

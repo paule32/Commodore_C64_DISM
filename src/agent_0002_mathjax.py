@@ -16,8 +16,13 @@ def mathjax_head():
     if not (MATHJAX_DIR / 'tex-svg-full.js').is_file():
         return ''
     return ("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; "
-            "script-src 'self' file:; style-src 'unsafe-inline'; img-src data:; font-src data:;\">"
-            "<script src='config.js'></script><script defer src='tex-svg-full.js'></script>")
+            "script-src 'self' file:; style-src 'unsafe-inline'; img-src data: file:; font-src data:;\">"
+            "<style>html.mathjax-loading body{visibility:hidden!important;}"
+            "html.mathjax-loading::after{content:'';position:fixed;inset:0;"
+            "z-index:2147483647;pointer-events:none;visibility:visible;"
+            "background:url('../loader.gif') center center / auto no-repeat;}"
+            "</style><script src='config.js'></script>"
+            "<script defer src='tex-svg-full.js'></script>")
 
 
 # Gemeinsame Web-Scrollbalken für Agent 0002 und das Mathematik-Dock.

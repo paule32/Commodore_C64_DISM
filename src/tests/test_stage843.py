@@ -1,0 +1,25 @@
+import unittest
+from arithmetic_lessons import PAGES, BRANCHES, overview_html
+from knowledge_tree import build_knowledge_tree, new_fact_html, NEW_FACT_PAGES
+class Stage843(unittest.TestCase):
+    def test_tree(self):
+        tech=next(n for n in build_knowledge_tree({},()).children if n.title=='Technik')
+        self.assertEqual(len(PAGES),46)
+        for root, keys in BRANCHES.items():
+            node=next(n for n in tech.children if n.key==root)
+            self.assertEqual(tuple(n.key for n in node.children),keys)
+    def test_pages(self):
+        for key in PAGES:
+            self.assertIn(key,NEW_FACT_PAGES)
+            for dark in (True,False):
+                for web in (True,False):
+                    h=new_fact_html(key,dark,web)
+                    for part in ('Definition','Mathematische Formel','Beispiel','data:image/svg+xml'):
+                        self.assertIn(part,h)
+                    self.assertEqual(h.count(r'\['),h.count(r'\]'))
+                    if not web: self.assertNotIn('<script',h)
+    def test_overviews(self):
+        for root,keys in BRANCHES.items():
+            h=overview_html(root,True)
+            self.assertIn('Unterthemen',h)
+            for key in keys: self.assertIn(PAGES[key].name,h)

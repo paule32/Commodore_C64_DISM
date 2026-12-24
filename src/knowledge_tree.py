@@ -7,6 +7,36 @@ from typing import NamedTuple
 from html import escape
 
 from agent_0002_mathjax import WEB_SCROLLBAR_CSS
+from accelerator_lessons import PAGES as ACC_PAGES, BRANCHES as ACC_BRANCHES, lesson_body as acc_body, accelerator_html
+from arithmetic_lessons import PAGES as ARITH_PAGES, BRANCHES as ARITH_BRANCHES, lesson_body as arith_body, arithmetic_html
+from combinational_lessons import PAGES as COMB_PAGES, BRANCHES as COMB_BRANCHES, lesson_body, combinational_html
+from counter_lessons import BRANCHES as COUNTER_BRANCHES, PAGES as COUNTER_PAGES, counter_body, counter_html
+from shift_lessons import (BRANCHES as SHIFT_BRANCHES, PAGES as SHIFT_PAGES,
+                             ROOT as SHIFT_ROOT, shift_body, shift_html)
+from ff_lessons import (BRANCHES as FF_BRANCHES, PAGES as FF_PAGES,
+                             ROOT as FF_ROOT, ff_body, ff_html)
+from gate_lessons import (BRANCHES as GATE_BRANCHES, PAGES as GATE_PAGES,
+                             ROOT as GATE_ROOT, gate_body, gate_html)
+from truth_lessons import (BRANCHES as TRUTH_BRANCHES, PAGES as TRUTH_PAGES,
+                             ROOT as TRUTH_ROOT, truth_body, truth_html)
+from boolean_lessons import (BRANCHES as BOOLEAN_BRANCHES, PAGES as BOOLEAN_PAGES,
+                             ROOT as BOOLEAN_ROOT, boolean_body, boolean_html)
+from bit_lessons import (BRANCHES as BIT_BRANCHES, PAGES as BIT_PAGES,
+                         ROOT as BIT_ROOT, bit_body, bit_html)
+from binary_prefix_lessons import (BRANCHES as BINARY_BRANCHES, PAGES as BINARY_PAGES,
+                                   ROOT as BINARY_ROOT, binary_body, binary_html)
+from formula_lessons import (BRANCHES as FORMULA_BRANCHES, PAGES as FORMULA_PAGES,
+                             ROOT as FORMULA_ROOT, formula_body, formula_html)
+from constant_facts import (BRANCHES as CONSTANT_BRANCHES, PAGES as CONSTANT_PAGES,
+                            ROOT as CONSTANT_ROOT, constant_body, constant_html, tree_label as constant_label)
+from symbol_facts import (BRANCHES as SYMBOL_BRANCHES, PAGES as SYMBOL_PAGES,
+                          ROOT as SYMBOL_ROOT, symbol_body, symbol_html, tree_label as symbol_label)
+from trig_facts import (BRANCHES as TRIG_BRANCHES, NATIVE as TRIG_NATIVE,
+                        PAGES as TRIG_PAGES, ROOT as TRIG_ROOT, trig_body, trig_html)
+from solid_facts import (BRANCHES as SOLID_BRANCHES, NATIVE as SOLID_NATIVE,
+                         PAGES as SOLID_PAGES, ROOT as SOLID_ROOT, solid_body, solid_html)
+from plane_facts import (BRANCHES as PLANE_BRANCHES, NATIVE as PLANE_NATIVE,
+                         PAGES as PLANE_PAGES, ROOT as PLANE_ROOT, plane_body, plane_html)
 from radix_facts import (BRANCHES as RADIX_BRANCHES, PAGES as RADIX_PAGES,
                          SUBTOPICS as RADIX_SUBTOPICS,
                          radix_body, radix_html)
@@ -58,6 +88,23 @@ NEW_FACT_PAGES = {
         'zehn Ziffern 0, 1, 2, 3, 4, 5, 6, 7, 8 und 9. Der Wert einer Ziffer '
         'hängt von ihrer Position ab.</p>'
         '<p><b>Beispiel:</b> 2026 = 2 · 1000 + 0 · 100 + 2 · 10 + 6 · 1.</p>'),
+    **{key: (page.name, acc_body(key)) for key, page in ACC_PAGES.items()},
+    **{key: (page.name, arith_body(key)) for key, page in ARITH_PAGES.items()},
+    **{key: (page.name, lesson_body(key)) for key, page in COMB_PAGES.items()},
+    **{key: (page.name, counter_body(key)) for key, page in COUNTER_PAGES.items()},
+    **{key: (page.name, shift_body(key)) for key, page in SHIFT_PAGES.items()},
+    **{key: (page.name, ff_body(key)) for key, page in FF_PAGES.items()},
+    **{key: (page.name, gate_body(key)) for key, page in GATE_PAGES.items()},
+    **{key: (page.name, truth_body(key)) for key, page in TRUTH_PAGES.items()},
+    **{key: (page.name, boolean_body(key)) for key, page in BOOLEAN_PAGES.items()},
+    **{key: (page.name, bit_body(key)) for key, page in BIT_PAGES.items()},
+    **{key: (page.title, binary_body(key)) for key, page in BINARY_PAGES.items()},
+    **{key: (page.title, formula_body(key)) for key, page in FORMULA_PAGES.items()},
+    **{key: (page.title, constant_body(key)) for key, page in CONSTANT_PAGES.items()},
+    **{key: (page.title, symbol_body(key)) for key, page in SYMBOL_PAGES.items()},
+    **{key: (page.title, trig_body(key)) for key, page in TRIG_PAGES.items()},
+    **{key: (page.title, solid_body(key)) for key, page in SOLID_PAGES.items()},
+    **{key: (page.title, plane_body(key)) for key, page in PLANE_PAGES.items()},
     **{key: (page.title, radix_body(key)) for key, page in RADIX_PAGES.items()},
     **{key: (page.title, sets_body(key)) for key, page in SET_PAGES.items()},
     **{key: (page.title, distributive_body(key)) for key, page in DIST_PAGES.items()},
@@ -78,6 +125,40 @@ NEW_FACT_PAGES = {
 
 
 def new_fact_html(key, dark, web=True):
+    if key in ACC_PAGES:
+        return accelerator_html(key, dark, web)
+    if key in ARITH_PAGES:
+        return arithmetic_html(key, dark, web)
+    if key in COMB_PAGES:
+        return combinational_html(key, dark, web)
+    if key in COUNTER_PAGES:
+        return counter_html(key, dark, web)
+    if key in SHIFT_PAGES:
+        return shift_html(key, dark, web)
+    if key in FF_PAGES:
+        return ff_html(key, dark, web)
+    if key in GATE_PAGES:
+        return gate_html(key, dark, web)
+    if key in TRUTH_PAGES:
+        return truth_html(key, dark, web)
+    if key in BOOLEAN_PAGES:
+        return boolean_html(key, dark, web)
+    if key in BIT_PAGES:
+        return bit_html(key, dark, web)
+    if key in BINARY_PAGES:
+        return binary_html(key, dark, web)
+    if key in FORMULA_PAGES:
+        return formula_html(key, dark, web)
+    if key in CONSTANT_PAGES:
+        return constant_html(key, dark, web)
+    if key in SYMBOL_PAGES:
+        return symbol_html(key, dark, web)
+    if key in TRIG_PAGES:
+        return trig_html(key, dark, web)
+    if key in SOLID_PAGES:
+        return solid_html(key, dark, web)
+    if key in PLANE_PAGES:
+        return plane_html(key, dark, web)
     if key in RADIX_PAGES:
         return radix_html(key, dark, web)
     if key in SET_PAGES:
@@ -132,6 +213,83 @@ def build_knowledge_tree(area_facts, matrix_types):
             matrix_nodes.append(leaf('Harmonische Matrix', 'harmonic_matrix'))
     matrix_nodes.extend(leaf(title, key) for key, title, *_ in matrix_types
                         if key in extras)
+
+    # Die Schlüssel der acht bisherigen Figuren öffnen weiterhin den Qt-Rechner.
+    def plane_node(key, title):
+        return group(title, *(leaf(PLANE_PAGES[k].title, k)
+                              for k in PLANE_BRANCHES.get(key, ())), key=key)
+
+    figures = [plane_node(key, spec['title']) for key, spec in area_facts.items()]
+    figures.extend(plane_node(key, PLANE_PAGES[key].title)
+                   for key in PLANE_BRANCHES if key not in PLANE_NATIVE)
+
+    # Die bisherigen volume_*-Schlüssel öffnen den jeweiligen Qt-Rechner.
+    solids = [
+        group(SOLID_NATIVE.get(key) or SOLID_PAGES[key].title,
+              *(leaf(SOLID_PAGES[child].title, child) for child in children), key=key)
+        for key, children in SOLID_BRANCHES.items()
+    ]
+
+    # Das bisherige Dreieck behält seine QPainter-Seite und erhält Kinder.
+    trig_branches = [
+        group(TRIG_NATIVE.get(key) or TRIG_PAGES[key].title,
+              *(leaf(TRIG_PAGES[child].title, child) for child in children), key=key)
+        for key, children in TRIG_BRANCHES.items()
+    ]
+
+    symbol_branches = [
+        group(symbol_label(key), *(leaf(symbol_label(child), child) for child in children), key=key)
+        for key, children in SYMBOL_BRANCHES.items()
+    ]
+
+    constant_branches = [
+        group(constant_label(key), *(leaf(constant_label(child), child) for child in children), key=key)
+        for key, children in CONSTANT_BRANCHES.items()
+    ]
+
+    formula_branches = [
+        group(FORMULA_PAGES[key].title,
+              *(leaf(FORMULA_PAGES[child].title, child) for child in children), key=key)
+        for key, children in FORMULA_BRANCHES.items()
+    ]
+
+    binary_branches = [
+        group(BINARY_PAGES[key].title,
+              *(leaf(BINARY_PAGES[child].title, child) for child in children), key=key)
+        for key, children in BINARY_BRANCHES.items()
+    ]
+
+    bit_branches = [
+        group(BIT_PAGES[key].name,
+              *(leaf(BIT_PAGES[child].name, child) for child in children), key=key)
+        for key, children in BIT_BRANCHES.items()
+    ]
+
+    shift_branches = [
+        group(SHIFT_PAGES[key].name,
+              *(leaf(SHIFT_PAGES[child].name, child) for child in children), key=key)
+        for key, children in SHIFT_BRANCHES.items()
+    ]
+    ff_branches = [
+        group(FF_PAGES[key].name,
+              *(leaf(FF_PAGES[child].name, child) for child in children), key=key)
+        for key, children in FF_BRANCHES.items()
+    ]
+    gate_branches = [
+        group(GATE_PAGES[key].name,
+              *(leaf(GATE_PAGES[child].name, child) for child in children), key=key)
+        for key, children in GATE_BRANCHES.items()
+    ]
+    truth_branches = [
+        group(TRUTH_PAGES[key].name,
+              *(leaf(TRUTH_PAGES[child].name, child) for child in children), key=key)
+        for key, children in TRUTH_BRANCHES.items()
+    ]
+    boolean_branches = [
+        group(BOOLEAN_PAGES[key].name,
+              *(leaf(BOOLEAN_PAGES[child].name, child) for child in children), key=key)
+        for key, children in BOOLEAN_BRANCHES.items()
+    ]
 
     vector_branches = [
         group(title, *(leaf(entry.title, key) for key, entry in entries.items()),
@@ -254,25 +412,12 @@ def build_knowledge_tree(area_facts, matrix_types):
                     group('Zahlen Systeme', *radix_branches, key='number_systems'),
                     key=SET_ROOT)),
             group('Geometrie',
-                group('Flächen', *(leaf(spec['title'], key)
-                                   for key, spec in area_facts.items())),
-                group('Volumen',
-                    leaf('Würfel', 'volume_cube'),
-                    leaf('Rechteck', 'volume_rectangular'),
-                    leaf('Zylinder', 'volume_cylinder'),
-                    leaf('Kugel', 'volume_sphere'),
-                    leaf('Kugelschnitt', 'volume_hemisphere'),
-                    leaf('Ellipse', 'volume_ellipsoid'),
-                    leaf('Kegel', 'volume_cone'),
-                    leaf('Kegelstumpf', 'volume_frustum'),
-                    leaf('quadratische Pyramide', 'volume_square_pyramid'),
-                    leaf('rechteckige Pyramide', 'volume_rectangular_pyramid'),
-                    leaf('dreieckiges Prisma', 'volume_triangular_prism'))),
-            group('Trigonometrie',
-                leaf('rechtwinkliges Dreieck', 'trigonometry_right_triangle')),
-            leaf('Symbole', 'math_symbols'),
-            leaf('Konstanten', 'math_constants'),
-            leaf('Formeln', 'math_formulas'),
+                group(PLANE_PAGES[PLANE_ROOT].title, *figures, key=PLANE_ROOT),
+                group(SOLID_PAGES[SOLID_ROOT].title, *solids, key=SOLID_ROOT)),
+            group(TRIG_PAGES[TRIG_ROOT].title, *trig_branches, key=TRIG_ROOT),
+            group('Symbole', *symbol_branches, key=SYMBOL_ROOT),
+            group('Konstanten', *constant_branches, key=CONSTANT_ROOT),
+            group('Formeln', *formula_branches, key=FORMULA_ROOT),
             group('Matrizen',
                 group('Arten von Matrizen', *matrix_nodes),
                 group(MATRIX_TITLES[MATRIX_OVERVIEW],
@@ -280,27 +425,27 @@ def build_knowledge_tree(area_facts, matrix_types):
                       key=MATRIX_OVERVIEW)),
             group('Vektoren', *vector_branches, key='vectors')),
         group('Informatik',
-            leaf('binäre Präfixe', 'binary_prefixes'),
-            leaf('Bitoperationen', 'bit_operations'),
-            group('boolsche Algebra',
-                leaf('Wahrheits-Tabellen', 'truth_tables'),
-                key='boolean_algebra')),
+            group('Binäre Präfixe', *binary_branches, key=BINARY_ROOT),
+            group('Bitoperationen', *bit_branches, key=BIT_ROOT),
+            group('Boolesche Algebra',
+                group('Wahrheits-Tabellen', *truth_branches, key=TRUTH_ROOT),
+                *boolean_branches, key=BOOLEAN_ROOT)),
         group('Technik',
-            leaf('Logikgatter', 'logic_gates'),
-            leaf('Flip-Flops', 'flipflops'),
-            leaf('Schieberegister', 'shift_registers'),
-            leaf('Zähler', 'counters'),
-            leaf('Multiplexer', 'multiplexers'),
-            leaf('Demultiplexer', 'demultiplexers'),
-            leaf('EnCoder', 'encoders'),
-            leaf('DeCoder', 'decoders'),
-            leaf('Addierer', 'adders'),
-            leaf('Subtrahierer', 'subtractors'),
-            leaf('Multiplizierer', 'multipliers'),
-            leaf('Dividierer', 'dividers'),
-            leaf('Komparatoren', 'comparators'),
-            leaf('ALU', 'alu'), leaf('FPU', 'fpu'),
-            leaf('CPU', 'cpu'), leaf('GPU', 'gpu'), leaf('NPU', 'npu')),
+            group('Logikgatter', *gate_branches, key=GATE_ROOT),
+            group('Flip-Flops', *ff_branches, key=FF_ROOT),
+            group('Schieberegister', *shift_branches, key=SHIFT_ROOT),
+            group('Zähler', *(group(COUNTER_PAGES[k].name, *(leaf(COUNTER_PAGES[c].name, c) for c in children), key=k) for k, children in COUNTER_BRANCHES.items()), key='counters'),
+            group('Multiplexer', *(leaf(COMB_PAGES[c].name, c) for c in COMB_BRANCHES['multiplexers']), key='multiplexers'),
+            group('Demultiplexer', *(leaf(COMB_PAGES[c].name, c) for c in COMB_BRANCHES['demultiplexers']), key='demultiplexers'),
+            group('EnCoder', *(leaf(COMB_PAGES[c].name, c) for c in COMB_BRANCHES['encoders']), key='encoders'),
+            group('DeCoder', *(leaf(COMB_PAGES[c].name, c) for c in COMB_BRANCHES['decoders']), key='decoders'),
+            group('Addierer', *(leaf(COMB_PAGES[c].name, c) for c in COMB_BRANCHES['adders']), key='adders'),
+            group('Subtrahierer', *(leaf(ARITH_PAGES[c].name, c) for c in ARITH_BRANCHES['subtractors']), key='subtractors'),
+            group('Multiplizierer', *(leaf(ARITH_PAGES[c].name, c) for c in ARITH_BRANCHES['multipliers']), key='multipliers'),
+            group('Dividierer', *(leaf(ARITH_PAGES[c].name, c) for c in ARITH_BRANCHES['dividers']), key='dividers'),
+            group('Komparatoren', *(leaf(ARITH_PAGES[c].name, c) for c in ARITH_BRANCHES['comparators']), key='comparators'),
+            group('ALU', *(leaf(ARITH_PAGES[c].name, c) for c in ARITH_BRANCHES['alu']), key='alu'), group('FPU', *(leaf(ARITH_PAGES[c].name, c) for c in ARITH_BRANCHES['fpu']), key='fpu'),
+            group('CPU', *(leaf(ARITH_PAGES[c].name, c) for c in ARITH_BRANCHES['cpu']), key='cpu'), group('GPU', *(leaf(ACC_PAGES[c].name, c) for c in ACC_BRANCHES['gpu']), key='gpu'), group('NPU', *(leaf(ACC_PAGES[c].name, c) for c in ACC_BRANCHES['npu']), key='npu')),
         group('Physik',
             leaf('Einheiten', 'physical_units'),
             leaf('Größen', 'physical_quantities'),

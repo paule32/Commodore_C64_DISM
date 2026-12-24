@@ -14,6 +14,9 @@ from __future__ import annotations
 # Also support PyInstaller builds targeting this script directly.
 if __name__ == '__main__':
     import sys as _splash_sys
+    if _splash_sys.argv[1:2] == ['--d64-math-solver-worker']:
+        from math_solver_worker import main as _solver_worker_main
+        raise SystemExit(_solver_worker_main())
     if _splash_sys.argv[1:2] == ['--d64-splash-worker']:
         from examples.__main__ import main as _splash_main
         raise SystemExit(_splash_main())
@@ -369,8 +372,8 @@ from matrix_multiplication_panel        import MatrixMultiplicationPanel        
 from number_sets_fact                   import NumberSetsFactWidget                 # Stage 425: Zahlen-Mengen
 from number_patterns_fact               import NUMBER_PATTERNS, pattern_html
 from greek_alphabet_fact                import greek_alphabet_html
-from math_symbols_fact                  import math_symbols_html
-from math_constants_fact                import math_constants_html
+from symbol_facts                       import symbol_overview_html as math_symbols_html
+from constant_facts                     import constant_overview_html as math_constants_html
 from physical_constants_fact            import physical_constants_html
 from physical_quantities_fact           import physical_quantities_html
 from physical_units_fact                import physical_units_html
@@ -379,29 +382,39 @@ from binary_prefixes_fact               import binary_prefixes_html
 from number_systems_fact                import number_systems_html
 from number_conversions_fact            import number_conversions_html
 from number_arithmetic_fact             import number_arithmetic_html
-from bit_operations_fact                import bit_operations_html
-from boolean_algebra_fact               import boolean_algebra_html
-from truth_tables_fact                  import truth_tables_html
-from logic_gates_fact                   import logic_gates_html
-from flipflops_fact                     import flipflops_html
-from shift_registers_fact               import shift_registers_html
-from counters_fact                      import counters_html
+from bit_lessons                        import bit_overview_html as bit_operations_html
+from boolean_lessons                    import boolean_overview_html as boolean_algebra_html
+from truth_lessons                      import truth_overview_html as truth_tables_html
+from gate_lessons                       import gate_overview_html as logic_gates_html
+from ff_lessons                         import ff_overview_html as flipflops_html
+from shift_lessons                      import shift_overview_html as shift_registers_html
+from combinational_lessons             import overview_html as combinational_overview_html
+from counter_lessons                   import counter_overview_html as counters_html
 from multiplexers_fact                  import multiplexers_html
 from demultiplexers_fact                import demultiplexers_html
 from encoders_fact                      import encoders_html
 from decoders_fact                      import decoders_html
 from adders_fact                        import adders_html
-from subtractors_fact                   import subtractors_html
-from multipliers_fact                   import multipliers_html
-from dividers_fact                      import dividers_html
-from comparators_fact                   import comparators_html
-from alu_fact                           import alu_html
-from fpu_fact                           import fpu_html
-from cpu_fact                           import cpu_html
-from gpu_fact                           import gpu_html
-from npu_fact                           import npu_html
+from arithmetic_lessons import overview_html as _subtractors_overview
+subtractors_html = lambda dark, web=True: _subtractors_overview("subtractors", dark, web)
+from arithmetic_lessons import overview_html as _multipliers_overview
+multipliers_html = lambda dark, web=True: _multipliers_overview("multipliers", dark, web)
+from arithmetic_lessons import overview_html as _dividers_overview
+dividers_html = lambda dark, web=True: _dividers_overview("dividers", dark, web)
+from arithmetic_lessons import overview_html as _comparators_overview
+comparators_html = lambda dark, web=True: _comparators_overview("comparators", dark, web)
+from arithmetic_lessons import overview_html as _alu_overview
+alu_html = lambda dark, web=True: _alu_overview("alu", dark, web)
+from arithmetic_lessons import overview_html as _fpu_overview
+fpu_html = lambda dark, web=True: _fpu_overview("fpu", dark, web)
+from arithmetic_lessons import overview_html as _cpu_overview
+cpu_html = lambda dark, web=True: _cpu_overview("cpu", dark, web)
+from accelerator_lessons import overview_html as _accelerator_overview
+gpu_html = lambda dark, web=True: _accelerator_overview("gpu", dark, web)
+npu_html = lambda dark, web=True: _accelerator_overview("npu", dark, web)
 from knowledge_tree                     import build_knowledge_tree, NEW_FACT_PAGES, new_fact_html
-from formula_facts                      import math_formulas_html, physical_formulas_html
+from formula_facts                      import physical_formulas_html
+from formula_lessons                    import formula_overview_html as math_formulas_html
 from agent_0002_mathjax                 import MATHJAX_DIR
 from roman_numerals_fact                import RomanNumeralsFactWidget              # Stage 442: römische Zahlentafel als Qt-Text
 from trigonometry_right_triangle_fact   import TrigonometryRightTriangleFactWidget  # Stage 426: Rechtwinkliges Dreieck
@@ -105134,6 +105147,8 @@ QToolButton:hover {{ background: {selection}; }}"""
 
             root_item = add_node(root)
             root_item.setExpanded(True)
+            from math_solver_facts import install_solver_facts
+            install_solver_facts(self.facts_tree, self._fact_items)
             # Beim Start die fünf Fachbereiche zeigen; die Unterbäume
             # werden beim Navigieren geöffnet.
             self.facts_tree.setCurrentItem(root_item.child(0))
@@ -105190,6 +105205,9 @@ QToolButton:hover {{ background: {selection}; }}"""
 
         def set_dark_mode(self, enabled: bool) -> None:
             self._dark_mode = bool(enabled)
+            solver_pages = getattr(self, '_embedded_math_solvers', None)
+            if solver_pages is not None:
+                solver_pages.set_dark_mode(self._dark_mode)
             if self._dark_mode:
                 background = '#10151c'
                 text = '#f0f6fc'
@@ -105345,15 +105363,15 @@ QStackedWidget#learning_content_stack {{
             elif self.math_web_key == 'counters':
                 html = counters_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
             elif self.math_web_key == 'multiplexers':
-                html = multiplexers_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+                html = combinational_overview_html('multiplexers', self._dark_mode, QT_WEBENGINE_AVAILABLE)
             elif self.math_web_key == 'demultiplexers':
-                html = demultiplexers_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+                html = combinational_overview_html('demultiplexers', self._dark_mode, QT_WEBENGINE_AVAILABLE)
             elif self.math_web_key == 'encoders':
-                html = encoders_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+                html = combinational_overview_html('encoders', self._dark_mode, QT_WEBENGINE_AVAILABLE)
             elif self.math_web_key == 'decoders':
-                html = decoders_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+                html = combinational_overview_html('decoders', self._dark_mode, QT_WEBENGINE_AVAILABLE)
             elif self.math_web_key == 'adders':
-                html = adders_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
+                html = combinational_overview_html('adders', self._dark_mode, QT_WEBENGINE_AVAILABLE)
             elif self.math_web_key == 'subtractors':
                 html = subtractors_html(self._dark_mode, QT_WEBENGINE_AVAILABLE)
             elif self.math_web_key == 'multipliers':
@@ -105396,6 +105414,9 @@ QStackedWidget#learning_content_stack {{
         def _handle_fact_click(self, item: QTreeWidgetItem, _column: int) -> None:
             if item is None:
                 return
+            if item.data(0, Qt.UserRole + 1) == 'solver_group':
+                item.setExpanded(not item.isExpanded())
+                return
             fact_key, target_item = self._find_first_fact_descendant(item)
             if not fact_key:
                 item.setExpanded(not item.isExpanded())
@@ -105410,6 +105431,10 @@ QStackedWidget#learning_content_stack {{
 
         def open_fact(self, fact_key: str, title: str = '') -> None:
             fact_key = str(fact_key or '').strip()
+            if fact_key.startswith('solver:'):
+                from math_solver_facts import open_solver_from_facts
+                open_solver_from_facts(self, fact_key[len('solver:'):])
+                return
             item = self._fact_items.get(fact_key)
             if item is not None:
                 ancestor = item.parent()
@@ -116934,7 +116959,7 @@ border-radius: 7px;}}"""
             if enabled:
                 self._math_interest_extra_docks = []
                 for candidate in self.findChildren(QDockWidget):
-                    if candidate is dock or not candidate.isVisible():
+                    if candidate is dock or dock.isAncestorOf(candidate) or not candidate.isVisible():
                         continue
                     self._math_interest_extra_docks.append(candidate)
                     # Bei den anderen Docks keine Workspace-Umschaltung auslösen.
@@ -116979,7 +117004,7 @@ border-radius: 7px;}}"""
             hidden = getattr(self, '_math_learning_hidden_docks', [])
             bottom = getattr(self, 'bottom_dock', None)
             for candidate in self.findChildren(QDockWidget):
-                if candidate is dock or not candidate.isVisible():
+                if candidate is dock or dock.isAncestorOf(candidate) or not candidate.isVisible():
                     continue
                 if candidate is bottom:
                     self._math_multiplication_hidden_bottom = True
@@ -117037,7 +117062,7 @@ border-radius: 7px;}}"""
             keep = {math_dock, getattr(self, 'bottom_dock', None)}
             self._math_learning_hidden_docks = []
             for candidate in self.findChildren(QDockWidget):
-                if candidate in keep:
+                if candidate in keep or math_dock.isAncestorOf(candidate):
                     continue
                 if candidate is not None and candidate.isVisible():
                     self._math_learning_hidden_docks.append(candidate)
@@ -131235,6 +131260,8 @@ border-radius: 7px;}}"""
             math_menu.addAction(self.math_learning_action)
             math_menu.addAction(self.math_formula_designer_action)
 
+            # Stage 862: Solver werden ausschließlich im Fakten-Tab registriert.
+
             geometry_menu = math_menu.addMenu("Geometrie")
             geometry_menu.setObjectName("learning_geometry_menu")
             geometry_menu.addAction(self.unit_circle_action)
@@ -133432,6 +133459,10 @@ border: 2px solid #2a69aa;
                 )
                 if hasattr(self, "project_tab"):
                     self.project_tab.setStyleSheet(self._project_named_panel_stylesheet())
+
+            solver_workspace = getattr(self, '_math_solver_workspace', None)
+            if solver_workspace is not None:
+                solver_workspace.set_dark_mode(enabled)
 
             for widget in application.allWidgets():
                 widget.update()

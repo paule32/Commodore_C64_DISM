@@ -95,13 +95,14 @@ CONSTANT_GROUPS = (
 )
 
 
-def math_constants_html(dark, web=True):
-    def value(c):
-        if not c.decimal:
-            return 'i = √(−1)', r'i=\sqrt{-1}'
-        return c.symbol + ' ≈ ' + c.decimal, c.tex + r'\approx ' + c.decimal.replace(',', '{,}')
+def constant_value(c):
+    if not c.decimal:
+        return 'i = √(−1)', r'i=\sqrt{-1}'
+    return c.symbol + ' ≈ ' + c.decimal, c.tex + r'\approx ' + c.decimal.replace(',', '{,}')
 
-    return constants_table_html('Mathematische Konstanten', CONSTANT_GROUPS, value, dark, web)
+
+def math_constants_html(dark, web=True, *, groups=CONSTANT_GROUPS):
+    return constants_table_html('Mathematische Konstanten', groups, constant_value, dark, web)
 
 
 def constants_table_html(title, groups, value, dark, web, *, with_units=False):
@@ -109,8 +110,16 @@ def constants_table_html(title, groups, value, dark, web, *, with_units=False):
                                 kind='physics' if with_units else 'math')
 
 
-def reference_table_html(title, groups, value, dark, web, *, kind):
+def reference_table_html(title, groups, value, dark, web, *, kind, scroll_formulas=False):
     """Gemeinsame Ansicht für Konstanten, Größen und Formelsammlungen."""
+    # Lange Ausdrücke wie Matrizen sollen nur innerhalb ihrer Spalte scrollen.
+    formula_css = """
+.formulas table { table-layout: fixed; }
+.formulas th:first-child { width: 31%; }
+.formulas th:last-child { width: 39%; }
+.formulas .value, .formulas .calculation { overflow-x: auto; overflow-y: hidden; }
+.formulas td { min-width: 0; }
+""" if scroll_formulas else ''
     with_units = kind in ('physics', 'quantities')
     scripts = mathjax_head() if web else ''
     heading = 'Konstante, Wert und Einheit' if with_units else 'Konstante und Wert'
@@ -151,14 +160,14 @@ def reference_table_html(title, groups, value, dark, web, *, kind):
 
     if kind == 'bit_operations':
         heading = 'Bitoperation'
-        example_heading = 'Beispiel mit 8 Bit'
-        note = ('<p class="source">Bit 7 steht links, Bit 0 rechts. A und B sind Bytes, M ist eine Maske. '
+        example_heading = 'Beispiel'
+        note = ('<p class="source">Im Byte steht Bit 7 links und Bit 0 rechts. A und B sind Bytes, M ist eine Maske. Bei 16 Bit ist B das hohe und A das niedrige Byte. '
                 'Die tiefgestellte 16 kennzeichnet Hexadezimalzahlen.</p>')
 
     if kind == 'boolean_algebra':
-        heading = 'Gesetz und Formel'
+        heading = 'Thema und Formel'
         note = ('<p class="source">0 bedeutet falsch, 1 bedeutet wahr. '
-                'Die Zeichen ∧, ∨ und ¬ stehen für UND, ODER und NICHT.</p>')
+                '∧ UND · ∨ ODER · ¬ NICHT · ⊕ XOR · ↔ Äquivalenz · → Implikation · ↑ NAND · ↓ NOR</p>')
 
     def formula(plain, tex):
         return r'\(\displaystyle ' + escape(tex) + r'\)' if scripts else escape(plain)
@@ -232,29 +241,39 @@ input:focus + label {{ outline: 1px dotted {accent}; outline-offset: -2px; }}
 table {{ width: 100%; border-collapse: collapse; }}
 th, td {{ text-align: left; padding: 12px 10px; border-bottom: 1px solid {line};
           overflow-wrap: anywhere; vertical-align: top; }}
+.math th:first-child {{ width: 28%; }}
+.math th:last-child {{ width: 40%; }}
 th {{ font-size: 14px; padding: 8px 10px; background: {panel}; }}
 .constant {{ width: 29%; }}
 .value, .calculation {{ margin-top: 8px; padding: 2px 0; white-space: nowrap; }}
 .value {{ color: {accent}; font-size: 17px; }}
 .example {{ width: 39%; }}
+.math table {{ table-layout: fixed; }}
+.math .value, .math .calculation {{ overflow-x: auto; overflow-y: hidden; }}
 .source {{ font-size: 14px; text-align: center; margin: 0 0 14px; }}
 .status {{ font-size: 13px; margin-top: 5px; }}
 .unit {{ display: inline-block; color: {accent}; padding: 2px 0; }}
 .prefixes .power, .binary_prefixes .power {{ color: {accent}; font-size: 17px; margin-bottom: 6px; }}
 .prefixes .value, .binary_prefixes .value {{ font-size: 19px; }}
-.bit_operations .calculation {{ font-size: 15px; line-height: 1.6; white-space: normal; overflow: visible; }}
+.bit_operations table {{ table-layout: fixed; }}
+.bit_operations td {{ min-width: 0; }}
+.bit_operations .value, .bit_operations .calculation {{ overflow-x: auto; overflow-y: hidden; }}
+.bit_operations .calculation {{ font-size: 15px; line-height: 1.6; white-space: normal; }}
 .bit_operations .example {{ font-variant-numeric: tabular-nums; }}
 @media (min-width: 811px) {{
-  .bit_operations .constant {{ width: 26%; }}
-  .bit_operations .example {{ width: 34%; }}
+  .bit_operations th:first-child, .bit_operations .constant {{ width: 29%; }}
+  .bit_operations th:last-child, .bit_operations .example {{ width: 37%; }}
 }}
+.boolean_algebra table {{ table-layout: fixed; }}
+.boolean_algebra td {{ min-width: 0; }}
 .boolean_algebra .value, .boolean_algebra .calculation {{
-  font-size: clamp(13px, 4vw, 15px); line-height: 1.65; white-space: normal; overflow: visible;
+  font-size: clamp(13px, 4vw, 15px); line-height: 1.65; white-space: normal;
+  overflow-x:auto; overflow-y:hidden;
 }}
 .boolean_algebra .example {{ font-variant-numeric: tabular-nums; }}
 @media (min-width: 931px) {{
-  .boolean_algebra .constant {{ width: 32%; }}
-  .boolean_algebra .example {{ width: 34%; }}
+  .boolean_algebra th:first-child, .boolean_algebra .constant {{ width: 32%; }}
+  .boolean_algebra th:last-child, .boolean_algebra .example {{ width: 34%; }}
 }}
 @media (min-width: 586px) and (max-width: 930px) {{
   .boolean_algebra tbody tr {{ grid-template-columns: 44% 56%; }}
@@ -276,7 +295,7 @@ th {{ font-size: 14px; padding: 8px 10px; background: {panel}; }}
 .quantities .status {{ font-size: 14px; }}
 .quantities .calculation {{ font-size: 15px; }}
 .formulas .value, .formulas .calculation {{ font-size: 16px; }}
-.formulas .constant {{ width: 31%; }}
+.formulas .constant {{ width: 31%; }}{formula_css}
 @media (max-width: 930px) {{
   .formulas .constant {{ width: auto; }}
   .formulas .value, .formulas .calculation {{ font-size: clamp(14px, 2.25vw, 16px); }}

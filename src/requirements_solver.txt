@@ -1,0 +1,2 @@
+# Additional dependency for Lernen -> Mathe -> Solver.
+sympy==1.14.0

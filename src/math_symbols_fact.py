@@ -90,7 +90,7 @@ SYMBOL_GROUPS = (
 )
 
 
-def math_symbols_html(dark, web=True):
+def math_symbols_html(dark, web=True, *, groups=SYMBOL_GROUPS):
     scripts = mathjax_head() if web else ''
 
     def formula(value):
@@ -106,13 +106,13 @@ def math_symbols_html(dark, web=True):
     # Der Filter nutzt nur CSS. MathJax bleibt das einzige Skript der Seite.
     controls, rules, sections = [], [], []
     if web:
-        for i, label in enumerate(['Alle'] + [name for name, _ in SYMBOL_GROUPS]):
+        for i, label in enumerate(['Alle'] + [name for name, _ in groups]):
             checked = ' checked' if i == 0 else ''
             controls.append(f'<input type="radio" name="topic" id="topic{i}"{checked}>'
                             f'<label for="topic{i}">{escape(label)}</label>')
             if i:
                 rules.append(f'#topic{i}:checked ~ section:not(#group{i}) {{ display: none; }}')
-    for i, (topic, entries) in enumerate(SYMBOL_GROUPS, 1):
+    for i, (topic, entries) in enumerate(groups, 1):
         rows = []
         for symbol, meaning, example in entries:
             rows.append(f'<tr><td class="symbol" align="center">{formula(symbol)}</td>'

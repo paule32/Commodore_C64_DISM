@@ -93,7 +93,7 @@ _TEX = {'Qₙ₊₁': 'Q_{n+1}', 'Qₙ': 'Q_n', '∧': r'\land ', '∨': r'\lor 
         '⊕': r'\oplus ', '↑': r'\uparrow', '–': r'\text{–}', '*': r'\ast', 'CLK': r'\mathrm{CLK}'}
 
 
-def flipflops_html(dark, web=True):
+def flipflops_html(dark, web=True, *, catalog=()):
     scripts = mathjax_head() if web else ''
 
     def formula(value):
@@ -128,6 +128,11 @@ def flipflops_html(dark, web=True):
                 f'<div class="symbol"><img alt="{escape(alt)}" width="220" height="144" '
                 f'src="data:image/svg+xml;base64,{image}"></div>{table(ff)}</article>')
 
+    guide = ''
+    if catalog:
+        topics = ''.join('<li><strong>'+escape(title)+'</strong> · '+escape(names)+'</li>'
+                         for title, names in catalog)
+        guide = '<h2>Unterknoten im Faktenbaum</h2><ul>'+topics+'</ul><h2>Grundtypen im Vergleich</h2>'
     controls, rules = [], []
     if web:
         for i, label in enumerate(['Alle'] + [ff.kind for ff in FLIPFLOPS]):
@@ -191,4 +196,4 @@ Taktflanke (↑ von 0 auf 1). Das Dreieck markiert den Takteingang CLK, der Krei
 <p class="note">{formula('Qₙ')} ist der Wert davor, {formula('Qₙ₊₁')} der Wert danach.
 Ein Strich (–) bedeutet keine steigende Flanke, ein Stern (*) einen beliebigen Eingangswert.
 Die Formeln gelten für zulässige Eingaben bei ↑. Die markierte Zeile gehört zum Beispiel.</p>
-{''.join(controls)}{sections}</main></body></html>"""
+{guide}{''.join(controls)}{sections}</main></body></html>"""

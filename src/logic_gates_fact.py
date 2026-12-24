@@ -72,7 +72,7 @@ def gate_svg(gate, dark):
             f'<text x="199" y="59" fill="{accent}">Y={y_out}</text></g></svg>')
 
 
-def logic_gates_html(dark, web=True):
+def logic_gates_html(dark, web=True, *, extra_sections=None):
     scripts = mathjax_head() if web else ''
 
     def formula(text):
@@ -90,17 +90,22 @@ def logic_gates_html(dark, web=True):
                 f'<div class="rule">{formula("Y = " + t.expression)}</div></div>'
                 f'{truth_table_markup(t, formula)}</article>')
 
+    groups = [(name, ''.join(map(entry, pair))) for name, pair in GATE_PAIRS]
+    if extra_sections:
+        groups.extend(extra_sections(bool(scripts)))
     controls, rules, sections = [], [], []
     if web:
-        for i, label in enumerate(['Alle'] + [name for name, _ in GATE_PAIRS]):
+        for i, label in enumerate(['Alle'] + [name for name, _ in groups]):
             checked = ' checked' if i == 0 else ''
             controls.append(f'<input type="radio" name="pair" id="pair{i}"{checked}>'
                             f'<label for="pair{i}">{escape(label)}</label>')
             if i:
                 rules.append(f'#pair{i}:checked ~ section:not(#group{i}) {{ display: none; }}')
-    for i, (_, gates) in enumerate(GATE_PAIRS, 1):
-        sections.append(f'<section id="group{i}">' + ''.join(map(entry, gates)) + '</section>')
+    for i, (_, articles) in enumerate(groups, 1):
+        sections.append(f'<section id="group{i}">' + articles + '</section>')
 
+    legend = ('A, B und C sind Eingänge, E ist die Freigabe. Y ist der Ausgang. Z steht für hochohmig.'
+              if extra_sections else 'A und B sind Eingänge, Y ist der Ausgang.')
     bg, ink, accent, line, panel, selected = (
         ('#151e2b', '#f7eedc', '#edcc8f', '#445164', '#1d293b', '#304968') if dark else
         ('#f8f2e4', '#292017', '#784b1d', '#c4b498', '#efe4d0', '#f4dfae')
@@ -125,6 +130,8 @@ input:focus + label {{ outline: 1px dotted {accent}; outline-offset: -2px; }}
 article {{ display: grid; grid-template-columns: minmax(0, 1fr) 220px minmax(140px, 23%);
            gap: 20px; align-items: center; border-bottom: 1px solid {line}; padding: 18px 0; }}
 .diagram {{ text-align: center; }}
+.rule, .calculation {{ overflow-x: auto; }}
+.rule mjx-container[display="true"], .calculation mjx-container[display="true"] {{ min-width: max-content; }}
 img {{ display: block; max-width: 100%; height: auto; margin: auto; }}
 .rule {{ margin-top: 6px; font-size: 18px; }}
 .rule, .calculation, strong, td:last-child, th:last-child {{ color: {accent}; }}
@@ -145,7 +152,7 @@ th:last-child, td:last-child {{ border-left: 1px solid {line}; }}
 {WEB_SCROLLBAR_CSS if web else ''}
 </style></head>
 <body><main><h1>Logikgatter</h1>
-<p class="note">A und B sind Eingänge, Y ist der Ausgang. 0 bedeutet falsch, 1 bedeutet wahr.
+<p class="note">{legend} 0 bedeutet falsch, 1 bedeutet wahr.
 Der kleine Kreis am Ausgang eines IEC-Schaltzeichens kehrt den Wert um.
 Die markierte Zeile zeigt die Werte aus dem Beispiel.</p>
 {''.join(controls)}{''.join(sections)}</main></body></html>"""

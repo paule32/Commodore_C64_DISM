@@ -1,5 +1,6 @@
 """Vier-Bit-Register im Mathematik-Dock. Bitreihenfolge Q3 bis Q0."""
 from typing import NamedTuple
+from html import escape
 
 from agent_0002_mathjax import mathjax_head
 from digital_facts import DigitalFact, digital_facts_html
@@ -189,11 +190,16 @@ def register_svg(reg, dark):
 {''.join(parts)}</g></svg>"""
 
 
-def shift_registers_html(dark, web=True):
+def shift_registers_html(dark, web=True, *, catalog=()):
     scripts = mathjax_head() if web else ''
 
     def notes(formula):
-        return f"""<p class="note">Jedes Register speichert vier Bits. Vor der Taktflanke gilt {formula('Q')} = {formula('abcd')},
+        guide = ''
+        if catalog:
+            topics = ''.join('<li><strong>'+escape(title)+'</strong> · '+escape(names)+'</li>'
+                             for title,names in catalog)
+            guide = '<h2>Unterknoten im Faktenbaum</h2><ul>'+topics+'</ul><h2>Vier-Bit-Register im Vergleich</h2>'
+        return f"""{guide}<p class="note">Jedes hier verglichene Register speichert vier Bits. Vor der Taktflanke gilt {formula('Q')} = {formula('abcd')},
 mit a links und d rechts. {formula('Q⁺')} und SO⁺ zeigen die Werte nach der Flanke. Takt 0 zeigt den Anfangszustand.</p>
 <p class="note">Bei CLK steht ↑ für eine steigende Flanke und – für alle anderen Fälle. * bedeutet „beliebig“.
 SI und SO sind serieller Eingang und Ausgang. P ist das parallele Datenwort mit P₀ ganz rechts.

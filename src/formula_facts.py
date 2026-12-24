@@ -231,9 +231,10 @@ PHYSICS_FORMULAS = (
 )
 
 
-def math_formulas_html(dark, web=True):
-    return reference_table_html('Mathematische Formeln', MATH_FORMULAS,
-                                lambda row: (row.plain, row.tex), dark, web, kind='formulas')
+def math_formulas_html(dark, web=True, *, groups=MATH_FORMULAS):
+    return reference_table_html('Mathematische Formeln', groups,
+                                lambda row: (row.plain, row.tex), dark, web, kind='formulas',
+                                scroll_formulas=True)
 
 
 def physical_formulas_html(dark, web=True):
